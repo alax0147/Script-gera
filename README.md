@@ -1,2 +1,2 @@
-# Script-gera
+# Script.lua
 Nasa
