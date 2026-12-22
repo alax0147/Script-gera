@@ -1094,7 +1094,7 @@ function UI.Loader(onPick: (string) -> ())
 	local cam = workspace.CurrentCamera
 	local vp = cam and cam.ViewportSize or Vector2.new(800, 400)
 	local cardW = math.clamp(vp.X - 24, 300, 360)
-	local cardH = math.clamp(vp.Y - 16, 300, 372)
+	local cardH = math.clamp(vp.Y - 16, 300, 430)
 
 	local card = create("CanvasGroup", {
 		Size = UDim2.fromOffset(cardW, cardH),
@@ -1172,8 +1172,8 @@ function UI.Loader(onPick: (string) -> ())
 	local picked = false
 	local buttons = {}
 	local strokes = {}
-	local names = { "Dropzone", "Projeto Delta", "Murder Mystery 2", "Universal" }
-	local btnH = math.clamp((cardH - 100) / 4 - 8, 36, 46)
+	local names = { "Dropzone", "Projeto Delta", "Murder Mystery 2", "Bed Wars", "Universal" }
+	local btnH = math.clamp((cardH - 100) / 5 - 8, 30, 46)
 
 	for i, name in ipairs(names) do
 		local edge = stroke(theme.stroke, 1, 0.3)
@@ -1227,7 +1227,9 @@ function UI.Loader(onPick: (string) -> ())
 		local suggestion = "Universal"
 		if gameName then
 			local lower = string.lower(gameName)
-			if string.find(lower, "delta", 1, true) then
+			if string.find(lower, "bed", 1, true) and string.find(lower, "war", 1, true) then
+				suggestion = "Bed Wars"
+			elseif string.find(lower, "delta", 1, true) then
 				suggestion = "Projeto Delta"
 			elseif string.find(lower, "murder", 1, true) or string.find(lower, "mm2", 1, true) then
 				suggestion = "Murder Mystery 2"
@@ -1254,6 +1256,10 @@ local camera = workspace.CurrentCamera
 local hasDrawing = typeof(Drawing) == "table" and Drawing.new ~= nil
 
 local esp = {
+	OffsetX = 0,
+	OffsetY = 0,
+	MaxNPCs = 40,
+	Username = false,
 	Enabled = false,
 	ShowPlayers = true,
 	ShowRobots = true,
@@ -1299,9 +1305,11 @@ local profile = {
 	noNPC = false,
 	gunESP = false,
 	loot = false,
+	aimSoft = false,
+	teamDefault = false,
 }
 local questTargets = {}
-local npcKindCache = {}
+local npcKindCache = setmetatable({}, { __mode = "k" })
 
 -- "friendly" = NPC interativo (tem ProximityPrompt), "boss" = nome/vida de chefe, "bandit" = demais
 local function npcKind(model: Model): string
@@ -1362,12 +1370,34 @@ local function unregisterNPC(model: Instance)
 	if npcCallbacks.removed then npcCallbacks.removed(model) end
 end
 
-local function startNPCTracking(window)
-	for _, d in ipairs(workspace:GetDescendants()) do
-		if d.ClassName == "Humanoid" then
-			registerNPC(d.Parent)
+--// Percorre uma arvore sem montar uma tabela gigante (evita estouro de memoria no celular)
+local function scanTree(root: Instance, fn: (Instance) -> ())
+	local stack = { root }
+	local n = 0
+	while #stack > 0 do
+		local inst = table.remove(stack)
+		for _, child in ipairs(inst:GetChildren()) do
+			fn(child)
+			stack[#stack + 1] = child
 		end
+		n += 1
+		if n % 300 == 0 then task.wait() end
 	end
+end
+
+local function copyText(text: string)
+	print(text)
+	if setclipboard then pcall(setclipboard, text) end
+end
+
+local function startNPCTracking(window)
+	task.spawn(function()
+		scanTree(workspace, function(d)
+			if d.ClassName == "Humanoid" then
+				registerNPC(d.Parent)
+			end
+		end)
+	end)
 
 	table.insert(window.connections, workspace.DescendantAdded:Connect(function(d)
 		if d.ClassName == "Humanoid" then
@@ -1390,8 +1420,37 @@ local function startNPCTracking(window)
 	end)
 end
 
---// Objetos de desenho (chave = Player ou Model de robo)
+--// Time: tenta Team, TeamColor e atributos/valores comuns (squad, party...)
+local TEAM_KEYS = { "Team", "team", "TeamName", "TeamId", "Squad", "squad", "SquadId", "Party", "Faction" }
+
+local function teamKey(p: Player): any
+	if p.Team ~= nil then return p.Team end
+	if not p.Neutral then return p.TeamColor end
+	for _, k in ipairs(TEAM_KEYS) do
+		local v = p:GetAttribute(k)
+		if v ~= nil then return k .. ":" .. tostring(v) end
+		local child = p:FindFirstChild(k)
+		if child and child:IsA("ValueBase") then return k .. ":" .. tostring((child :: any).Value) end
+	end
+	local char = p.Character
+	if char then
+		for _, k in ipairs(TEAM_KEYS) do
+			local v = char:GetAttribute(k)
+			if v ~= nil then return k .. ":" .. tostring(v) end
+		end
+	end
+	return nil
+end
+
+local function sameTeam(p: Player): boolean
+	local a = teamKey(localPlayer)
+	if a == nil then return false end
+	return a == teamKey(p)
+end
+
+--// Objetos de desenho (chave = Player ou Model de IA). Os desenhos so existem enquanto aparecem.
 local objects = {}
+local DRAW_FIELDS = { "box", "name", "healthBg", "health", "headCircle" }
 
 local function newDrawing(class: string, props: {[string]: any})
 	local ok, d = pcall(Drawing.new, class)
@@ -1404,35 +1463,46 @@ end
 
 local function createObject(key: Instance)
 	if objects[key] then return end
-	objects[key] = {
-		isNPC = key:IsA("Model"),
-		box = newDrawing("Square", { Thickness = 1, Filled = false, Visible = false }),
-		name = newDrawing("Text", { Size = 13, Center = true, Outline = true, Visible = false }),
-		healthBg = newDrawing("Line", { Thickness = 3, Color = Color3.new(0, 0, 0), Visible = false }),
-		health = newDrawing("Line", { Thickness = 1, Visible = false }),
-		bones = {},
-	}
+	objects[key] = { isNPC = key:IsA("Model"), bones = {}, lastShown = 0, shown = false }
+end
+
+local function ensureDrawings(obj): boolean
+	if obj.box then return true end
+	obj.box = newDrawing("Square", { Thickness = 1, Filled = false, Visible = false })
+	obj.name = newDrawing("Text", { Size = 13, Center = true, Outline = true, Visible = false })
+	obj.healthBg = newDrawing("Line", { Thickness = 3, Color = Color3.new(0, 0, 0), Visible = false })
+	obj.health = newDrawing("Line", { Thickness = 1, Visible = false })
+	obj.headCircle = newDrawing("Circle", { Thickness = 2, NumSides = 20, Filled = false, Visible = false })
+	return obj.box ~= nil
 end
 
 local function hideObject(obj)
-	if obj.box then obj.box.Visible = false end
-	if obj.name then obj.name.Visible = false end
-	if obj.healthBg then obj.healthBg.Visible = false end
-	if obj.health then obj.health.Visible = false end
+	for _, f in ipairs(DRAW_FIELDS) do
+		if obj[f] then obj[f].Visible = false end
+	end
 	for _, line in ipairs(obj.bones) do
 		line.Visible = false
 	end
 end
 
-local function removeObject(key: Instance)
-	local obj = objects[key]
-	if not obj then return end
-	for _, field in ipairs({ "box", "name", "healthBg", "health" }) do
-		if obj[field] then pcall(function() obj[field]:Remove() end) end
+local function releaseDrawings(obj)
+	for _, f in ipairs(DRAW_FIELDS) do
+		if obj[f] then
+			pcall(function() obj[f]:Remove() end)
+			obj[f] = nil
+		end
 	end
 	for _, line in ipairs(obj.bones) do
 		pcall(function() line:Remove() end)
 	end
+	obj.bones = {}
+	obj.shown = false
+end
+
+local function removeObject(key: Instance)
+	local obj = objects[key]
+	if not obj then return end
+	releaseDrawings(obj)
 	objects[key] = nil
 end
 
@@ -1444,6 +1514,65 @@ local ROLE_COLORS = {
 local ROLE_TAGS = { innocent = "[INOCENTE]", killer = "[KILLER]", sheriff = "[XERIFE]" }
 esp.Roles = { innocent = true, killer = true, sheriff = true }
 
+--// Projecao com ajuste manual (calibra o ESP se o executor desenhar deslocado)
+local function toScreen(pos: Vector3): (Vector2, boolean, number)
+	local v, on = camera:WorldToViewportPoint(pos)
+	return Vector2.new(v.X + esp.OffsetX, v.Y + esp.OffsetY), on, v.Z
+end
+
+--// Esqueleto completo: usa as juntas (Motor6D) reais do personagem
+local function getBoneList(obj, char: Model, hum: Humanoid)
+	local now = os.clock()
+	if obj.boneChar == char and obj.boneList and now - obj.boneTime < 2 then
+		return obj.boneList
+	end
+	local list = {}
+	for _, d in ipairs(char:GetDescendants()) do
+		if d.ClassName == "Motor6D" then
+			local p0, p1 = d.Part0, d.Part1
+			if p0 and p1 and p0:IsA("BasePart") and p1:IsA("BasePart")
+				and p0.Name ~= "HumanoidRootPart" and p0.Name ~= "Handle" and p1.Name ~= "Handle"
+				and not p1:FindFirstAncestorOfClass("Accessory")
+				and not p1:FindFirstAncestorOfClass("Tool") then
+				list[#list + 1] = { p0, p1 }
+				if #list >= 24 then break end
+			end
+		end
+	end
+	if #list < 4 then
+		local set = hum.RigType == Enum.HumanoidRigType.R15 and R15_BONES or R6_BONES
+		for _, pair in ipairs(set) do
+			local a, b = char:FindFirstChild(pair[1]), char:FindFirstChild(pair[2])
+			if a and b then list[#list + 1] = { a, b } end
+		end
+	end
+	obj.boneChar, obj.boneList, obj.boneTime = char, list, now
+	return list
+end
+
+--// Limite de IAs desenhadas ao mesmo tempo (mais leve, evita crash em mapas com muitos bots)
+local allowedNPC = {}
+local allowedAt = 0
+
+local function refreshAllowed(camPos: Vector3)
+	allowedAt = os.clock()
+	local list = {}
+	for key, obj in pairs(objects) do
+		if obj.isNPC then
+			local root = key:FindFirstChild("HumanoidRootPart") or key.PrimaryPart
+			if root then
+				local d = (camPos - root.Position).Magnitude
+				if d <= esp.MaxDistance then list[#list + 1] = { key, d } end
+			end
+		end
+	end
+	table.sort(list, function(a, b) return a[2] < b[2] end)
+	allowedNPC = {}
+	for i = 1, math.min(#list, esp.MaxNPCs) do
+		allowedNPC[list[i][1]] = true
+	end
+end
+
 local function drawEntity(key: Instance, obj, camPos: Vector3): boolean
 	local isNPC = obj.isNPC
 	local char: Model?
@@ -1453,7 +1582,6 @@ local function drawEntity(key: Instance, obj, camPos: Vector3): boolean
 
 	if isNPC then
 		if not isNPCModel(key) or not key:IsDescendantOf(workspace) then
-			obj.shown = false
 			unregisterNPC(key)
 			removeObject(key)
 			return false
@@ -1462,6 +1590,7 @@ local function drawEntity(key: Instance, obj, camPos: Vector3): boolean
 		quest = esp.QuestOn and questTargets[key] or nil
 		if not quest then
 			if not esp.Enabled then return false end
+			if not allowedNPC[key] then return false end
 			if kind == "boss" then
 				if not esp.ShowBosses then return false end
 			elseif kind == "friendly" then
@@ -1473,7 +1602,7 @@ local function drawEntity(key: Instance, obj, camPos: Vector3): boolean
 		char = key
 	else
 		if not esp.Enabled or not esp.ShowPlayers then return false end
-		if esp.TeamCheck and key.Team ~= nil and key.Team == localPlayer.Team then return false end
+		if esp.TeamCheck and sameTeam(key) then return false end
 		char = key.Character
 		if profile.roleOf then
 			role = profile.roleOf(key)
@@ -1490,8 +1619,9 @@ local function drawEntity(key: Instance, obj, camPos: Vector3): boolean
 	local dist = (camPos - root.Position).Magnitude
 	if dist > esp.MaxDistance then return false end
 
-	local rootPos, onScreen = camera:WorldToViewportPoint(root.Position)
+	local rootPos, onScreen = toScreen(root.Position)
 	if not onScreen then return false end
+	if not ensureDrawings(obj) then return false end
 
 	local color = esp.Color
 	local tag = nil
@@ -1511,68 +1641,68 @@ local function drawEntity(key: Instance, obj, camPos: Vector3): boolean
 		end
 	end
 	if role then color = ROLE_COLORS[role] end
-	local top = camera:WorldToViewportPoint(head.Position + Vector3.new(0, 0.7, 0))
-	local bottom = camera:WorldToViewportPoint(root.Position - Vector3.new(0, 3, 0))
+
+	local top = toScreen(head.Position + Vector3.new(0, 0.7, 0))
+	local bottom = toScreen(root.Position - Vector3.new(0, 3, 0))
 	local height = math.abs(bottom.Y - top.Y)
 	local width = height / 1.8
 	local x = rootPos.X - width / 2
 	local y = top.Y
 
-	if obj.box then
-		obj.box.Size = Vector2.new(width, height)
-		obj.box.Position = Vector2.new(x, y)
-		obj.box.Color = color
-		obj.box.Visible = esp.Box
-	end
+	obj.box.Size = Vector2.new(width, height)
+	obj.box.Position = Vector2.new(x, y)
+	obj.box.Color = color
+	obj.box.Visible = esp.Box
 
-	if obj.name then
-		local label = ""
-		if esp.Name or quest then
-			label = isNPC and tag or (role and (ROLE_TAGS[role] .. " " .. key.DisplayName) or key.DisplayName)
-		end
-		if esp.Distance then
-			label = label .. " [" .. math.floor(dist) .. "m]"
-		end
-		obj.name.Text = label
-		obj.name.Position = Vector2.new(rootPos.X, y - 16)
-		obj.name.Color = color
-		obj.name.Visible = label ~= ""
-	end
-
-	if obj.health and obj.healthBg then
-		if esp.Health then
-			local ratio = math.clamp(hum.Health / math.max(hum.MaxHealth, 1), 0, 1)
-			obj.healthBg.From = Vector2.new(x - 5, y + height + 1)
-			obj.healthBg.To = Vector2.new(x - 5, y - 1)
-			obj.healthBg.Visible = true
-			obj.health.From = Vector2.new(x - 5, y + height)
-			obj.health.To = Vector2.new(x - 5, y + height - height * ratio)
-			obj.health.Color = Color3.fromRGB(255, 0, 0):Lerp(Color3.fromRGB(0, 255, 0), ratio)
-			obj.health.Visible = true
+	local label = ""
+	if esp.Name or quest then
+		if isNPC then
+			label = tag
 		else
-			obj.healthBg.Visible = false
-			obj.health.Visible = false
+			local shown = key.DisplayName
+			if esp.Username and key.Name ~= key.DisplayName then shown = shown .. " (@" .. key.Name .. ")" end
+			label = role and (ROLE_TAGS[role] .. " " .. shown) or shown
 		end
+	end
+	if esp.Distance then
+		label = label .. " [" .. math.floor(dist) .. "m]"
+	end
+	obj.name.Text = label
+	obj.name.Position = Vector2.new(rootPos.X, y - 16)
+	obj.name.Color = color
+	obj.name.Visible = label ~= ""
+
+	if esp.Health then
+		local ratio = math.clamp(hum.Health / math.max(hum.MaxHealth, 1), 0, 1)
+		obj.healthBg.From = Vector2.new(x - 5, y + height + 1)
+		obj.healthBg.To = Vector2.new(x - 5, y - 1)
+		obj.healthBg.Visible = true
+		obj.health.From = Vector2.new(x - 5, y + height)
+		obj.health.To = Vector2.new(x - 5, y + height - height * ratio)
+		obj.health.Color = Color3.fromRGB(255, 0, 0):Lerp(Color3.fromRGB(0, 255, 0), ratio)
+		obj.health.Visible = true
+	else
+		obj.healthBg.Visible = false
+		obj.health.Visible = false
 	end
 
 	local bones = obj.bones
 	if esp.Skeleton then
-		local set = hum.RigType == Enum.HumanoidRigType.R15 and R15_BONES or R6_BONES
-		for i = 1, #set do
+		local list = getBoneList(obj, char, hum)
+		for i = 1, #list do
 			local line = bones[i]
 			if not line then
-				line = newDrawing("Line", { Thickness = 1, Visible = false })
+				line = newDrawing("Line", { Thickness = 2, Visible = false })
 				if not line then break end
 				bones[i] = line
 			end
-			local p1 = char:FindFirstChild(set[i][1])
-			local p2 = char:FindFirstChild(set[i][2])
-			if p1 and p2 then
-				local a = camera:WorldToViewportPoint(p1.Position)
-				local b = camera:WorldToViewportPoint(p2.Position)
-				if a.Z > 0 and b.Z > 0 then
-					line.From = Vector2.new(a.X, a.Y)
-					line.To = Vector2.new(b.X, b.Y)
+			local p0, p1 = list[i][1], list[i][2]
+			if p0.Parent and p1.Parent then
+				local a, _, az = toScreen(p0.Position)
+				local b, _, bz = toScreen(p1.Position)
+				if az > 0 and bz > 0 then
+					line.From = a
+					line.To = b
 					line.Color = color
 					line.Visible = true
 				else
@@ -1582,10 +1712,23 @@ local function drawEntity(key: Instance, obj, camPos: Vector3): boolean
 				line.Visible = false
 			end
 		end
-		for i = #set + 1, #bones do
+		for i = #list + 1, #bones do
 			bones[i].Visible = false
 		end
+
+		-- cabeca um pouco maior para dar mais visibilidade ao boneco
+		local hp, _, hz = toScreen(head.Position)
+		if hz > 0 then
+			local up = toScreen(head.Position + camera.CFrame.UpVector * (head.Size.Y * 0.65))
+			obj.headCircle.Position = hp
+			obj.headCircle.Radius = math.max((hp - up).Magnitude, 3)
+			obj.headCircle.Color = color
+			obj.headCircle.Visible = true
+		else
+			obj.headCircle.Visible = false
+		end
 	else
+		obj.headCircle.Visible = false
 		for _, line in ipairs(bones) do
 			line.Visible = false
 		end
@@ -1612,13 +1755,21 @@ local function updateESP()
 	end
 	espWasOn = true
 
+	local now = os.clock()
 	local camPos = camera.CFrame.Position
+	if now - allowedAt > 0.3 then
+		refreshAllowed(camPos)
+	end
+
 	for key, obj in pairs(objects) do
 		if drawEntity(key, obj, camPos) then
 			obj.shown = true
+			obj.lastShown = now
 		elseif obj.shown then
 			hideObject(obj)
 			obj.shown = false
+		elseif obj.box and now - obj.lastShown > 4 then
+			releaseDrawings(obj)
 		end
 	end
 end
@@ -1638,10 +1789,15 @@ local function startESP(window)
 		if player ~= localPlayer then createObject(player) end
 	end))
 	table.insert(window.connections, Players.PlayerRemoving:Connect(removeObject))
-	table.insert(window.connections, RunService.RenderStepped:Connect(function()
+
+	-- roda DEPOIS da camera do jogo e do aimbot: o ESP fica exatamente em cima do personagem
+	pcall(function() RunService:UnbindFromRenderStep("L7NSESP") end)
+	RunService:BindToRenderStep("L7NSESP", Enum.RenderPriority.Last.Value + 1, function()
 		pcall(updateESP)
-	end))
+	end)
+
 	table.insert(window.cleanups, function()
+		pcall(function() RunService:UnbindFromRenderStep("L7NSESP") end)
 		for key in pairs(objects) do
 			removeObject(key)
 		end
@@ -2351,12 +2507,7 @@ local function addAutoClick(window)
 			end
 		end
 		task.spawn(function()
-			local n = 0
-			for _, d in ipairs(workspace:GetDescendants()) do
-				reg(d)
-				n += 1
-				if n % 4000 == 0 then task.wait() end
-			end
+			scanTree(workspace, reg)
 		end)
 		table.insert(window.connections, workspace.DescendantAdded:Connect(reg))
 		table.insert(window.connections, workspace.DescendantRemoving:Connect(function(d)
@@ -2652,13 +2803,10 @@ local function addLootESP(tab, window)
 	local function start()
 		if started then return end
 		started = true
-		local n = 0
-		for _, d in ipairs(workspace:GetDescendants()) do
+		scanTree(workspace, function(d)
 			local c = d.ClassName
 			if c == "ProximityPrompt" or c == "Tool" then registry[d] = true end
-			n += 1
-			if n % 4000 == 0 then task.wait() end
-		end
+		end)
 		if not window.gui then return end
 		table.insert(window.connections, workspace.DescendantAdded:Connect(function(d)
 			local c = d.ClassName
@@ -2754,12 +2902,7 @@ local function addGunESP(tab, window)
 	end
 
 	task.spawn(function()
-		local n = 0
-		for _, d in ipairs(workspace:GetDescendants()) do
-			reg(d)
-			n += 1
-			if n % 4000 == 0 then task.wait() end
-		end
+		scanTree(workspace, reg)
 	end)
 	table.insert(window.connections, workspace.DescendantAdded:Connect(reg))
 	table.insert(window.connections, workspace.DescendantRemoving:Connect(function(d)
@@ -3067,17 +3210,14 @@ local function addOptimizer(tab, window)
 		end
 
 		task.spawn(function()
-			local n = 0
-			for _, inst in ipairs(workspace:GetDescendants()) do
+			scanTree(workspace, function(inst)
 				if myToken ~= token then return end
 				optimizeInstance(inst)
 				if inst:IsA("BasePart") and inst.CastShadow then
 					shadowParts[inst] = true
 					inst.CastShadow = false
 				end
-				n += 1
-				if n % 3000 == 0 then task.wait() end
-			end
+			end)
 		end)
 
 		addedConn = workspace.DescendantAdded:Connect(optimizeInstance)
@@ -3153,8 +3293,12 @@ if hasDrawing then
 	visual:Toggle("Distancia", true, function(on) esp.Distance = on end)
 	visual:Toggle("Vida", true, function(on) esp.Health = on end)
 	visual:Toggle("Esqueleto", false, function(on) esp.Skeleton = on end)
-	visual:Toggle("Ignorar time", false, function(on) esp.TeamCheck = on end)
+	visual:Toggle("Ignorar time", esp.TeamCheck, function(on) esp.TeamCheck = on end)
+	visual:Toggle("Mostrar @usuario", false, function(on) esp.Username = on end)
 	visual:Slider("Distancia max", 100, 2000, 1000, function(v) esp.MaxDistance = v end)
+	visual:Slider("Max. de IAs desenhadas", 10, 120, 40, function(v) esp.MaxNPCs = v end)
+	visual:Slider("Ajuste X do ESP", -80, 80, 0, function(v) esp.OffsetX = v end)
+	visual:Slider("Ajuste Y do ESP", -80, 80, 0, function(v) esp.OffsetY = v end)
 
 	if profile.gunESP then addGunESP(visual, window) end
 	if profile.loot then addLootESP(visual, window) end
@@ -3167,6 +3311,9 @@ if hasDrawing then
 		Color3.fromRGB(255, 220, 70),
 	}
 	local colorIndex = 1
+	for i, c in ipairs(palette) do
+		if c == esp.Color then colorIndex = i end
+	end
 	visual:Button("Trocar cor (jogadores)", function()
 		colorIndex = colorIndex % #palette + 1
 		esp.Color = palette[colorIndex]
@@ -3311,11 +3458,15 @@ local aim = {
 	FOV = 200,
 	Smoothing = 30,
 	Part = "Head",
-	TeamCheck = false,
+	TeamCheck = profile.teamDefault,
 	WallCheck = false,
 	TargetPlayers = true,
 	TargetRobots = true,
-	Lock = true,
+	Lock = not profile.aimSoft,
+	Soft = profile.aimSoft,
+	Strength = 30,
+	ReleaseOnLook = profile.aimSoft,
+	RangeMax = math.huge,
 	UseCenter = UserInputService.TouchEnabled,
 	Mode = UserInputService.TouchEnabled and "Sempre" or "Segurar",
 	BindIsMouse = true,
@@ -3327,7 +3478,7 @@ local genv = (getgenv and getgenv()) or _G
 local hasHook = hookmetamethod ~= nil and checkcaller ~= nil and getnamecallmethod ~= nil
 
 --// Estado compartilhado com os hooks (instalados uma vez por versao)
-local AIM_VERSION = 2
+local AIM_VERSION = 3
 local previousState = genv.UIAimState
 if previousState and previousState.version ~= AIM_VERSION then
 	previousState.silent = false
@@ -3338,7 +3489,7 @@ end
 
 local aimState = genv.UIAimState
 if not aimState then
-	aimState = { version = AIM_VERSION, silent = false, target = nil, pos = nil }
+	aimState = { version = AIM_VERSION, silent = false, target = nil, pos = nil, bridge = nil }
 	genv.UIAimState = aimState
 
 	if hasHook then
@@ -3348,7 +3499,10 @@ if not aimState then
 		local oldIndex
 		oldIndex = hookmetamethod(game, "__index", wrap(function(self, key)
 			local target, pos = aimState.target, aimState.pos
-			if aimState.silent and target and pos and self == mouse and not checkcaller() then
+			local active = aimState.silent
+			local b = aimState.bridge
+			if b then target, pos, active = b.part, b.hit, true end
+			if active and target and pos and self == mouse and not checkcaller() then
 				if key == "Hit" then
 					return CFrame.new(pos)
 				elseif key == "Target" then
@@ -3361,14 +3515,22 @@ if not aimState then
 		local oldNamecall
 		oldNamecall = hookmetamethod(game, "__namecall", wrap(function(self, ...)
 			local target, pos = aimState.target, aimState.pos
-			if aimState.silent and target and pos and not checkcaller() then
+			local active = aimState.silent
+			local b = aimState.bridge
+			if b then target, pos, active = b.part, b.hit, true end
+			if active and target and pos and not checkcaller() then
 				local method = getnamecallmethod()
 
 				if method == "Raycast" and self == workspace then
 					local args = table.pack(...)
 					local origin, dir = args[1], args[2]
 					if typeof(origin) == "Vector3" and typeof(dir) == "Vector3" then
-						args[2] = (pos - origin).Unit * dir.Magnitude
+						if b then
+							args[1] = b.origin
+							args[2] = b.dir * math.max(dir.Magnitude, 12)
+						else
+							args[2] = (pos - origin).Unit * dir.Magnitude
+						end
 						if setnamecallmethod then setnamecallmethod(method) end
 						return oldNamecall(self, table.unpack(args, 1, args.n))
 					end
@@ -3379,13 +3541,18 @@ if not aimState then
 					local args = table.pack(...)
 					local ray = args[1]
 					if typeof(ray) == "Ray" then
-						args[1] = Ray.new(ray.Origin, (pos - ray.Origin).Unit * ray.Direction.Magnitude)
+						if b then
+							args[1] = Ray.new(b.origin, b.dir * math.max(ray.Direction.Magnitude, 12))
+						else
+							args[1] = Ray.new(ray.Origin, (pos - ray.Origin).Unit * ray.Direction.Magnitude)
+						end
 						if setnamecallmethod then setnamecallmethod(method) end
 						return oldNamecall(self, table.unpack(args, 1, args.n))
 					end
 
 				elseif (method == "ScreenPointToRay" or method == "ViewportPointToRay")
 					and self == workspace.CurrentCamera then
+					if b then return Ray.new(b.origin, b.dir) end
 					local origin = self.CFrame.Position
 					return Ray.new(origin, (pos - origin).Unit)
 				end
@@ -3405,6 +3572,18 @@ local fovCircle = hasDrawing and newDrawing("Circle", {
 }) or nil
 
 local mousePos = Vector2.zero
+local lastLook = 0
+
+-- detecta quando voce mexe a camera (o modo suave solta a mira nesse momento)
+table.insert(window.connections, UserInputService.InputChanged:Connect(function(input, processed)
+	if processed then return end
+	local t = input.UserInputType
+	if t == Enum.UserInputType.MouseMovement or t == Enum.UserInputType.Touch then
+		if input.Delta.Magnitude > 1.2 then lastLook = os.clock() end
+	elseif input.KeyCode == Enum.KeyCode.Thumbstick2 and input.Position.Magnitude > 0.2 then
+		lastLook = os.clock()
+	end
+end))
 local lockedChar: Model? = nil
 
 --// Selecao de alvo (jogadores + robos)
@@ -3430,8 +3609,8 @@ local function forEachCandidate(fn: (Model) -> ())
 	if aim.TargetPlayers then
 		for _, player in ipairs(Players:GetPlayers()) do
 			if player ~= localPlayer and player.Character then
-				local sameTeam = aim.TeamCheck and player.Team ~= nil and player.Team == localPlayer.Team
-				if not sameTeam then
+				local sameTeamHit = aim.TeamCheck and sameTeam(player)
+				if not sameTeamHit then
 					fn(player.Character)
 				end
 			end
@@ -3449,6 +3628,10 @@ end
 local function evaluate(char: Model, maxDist: number): (BasePart?, number)
 	local part = getAimPart(char)
 	if not part then return nil, math.huge end
+	if aim.RangeMax < math.huge
+		and (part.Position - camera.CFrame.Position).Magnitude > aim.RangeMax then
+		return nil, math.huge
+	end
 
 	local pos, onScreen = camera:WorldToViewportPoint(part.Position)
 	if not onScreen then return nil, math.huge end
@@ -3506,11 +3689,20 @@ local function aimStep(dt: number)
 	aimState.pos = (aim.Silent and aimPos) or nil
 
 	if aiming and aimPos then
-		-- suavizacao independente de FPS
-		local keep = math.clamp(aim.Smoothing, 0, 95) / 100
-		local alpha = 1 - keep ^ math.clamp(dt * 60, 0.2, 5)
-		local goal = CFrame.lookAt(camera.CFrame.Position, aimPos)
-		camera.CFrame = camera.CFrame:Lerp(goal, alpha)
+		local lookingAround = aim.ReleaseOnLook and (os.clock() - lastLook) < 0.18
+		if not lookingAround then
+			local alpha
+			if aim.Soft then
+				-- puxa so um pouco por frame: voce ainda mexe a camera livremente
+				local strength = math.clamp(aim.Strength, 1, 100) / 100
+				alpha = 1 - (1 - 0.22 * strength) ^ math.clamp(dt * 60, 0.2, 5)
+			else
+				local keep = math.clamp(aim.Smoothing, 0, 95) / 100
+				alpha = 1 - keep ^ math.clamp(dt * 60, 0.2, 5)
+			end
+			local goal = CFrame.lookAt(camera.CFrame.Position, aimPos)
+			camera.CFrame = camera.CFrame:Lerp(goal, alpha)
+		end
 	end
 
 	statusAcc += dt
@@ -3659,6 +3851,33 @@ aimTab:Toggle("Travar no alvo", true, function(on)
 	if not on then lockedChar = nil end
 end)
 aimTab:Toggle("Mostrar FOV", true, function(on) aim.ShowFOV = on end)
+aimTab:Toggle("Modo suave (deixa mexer a camera)", aim.Soft, function(on)
+	aim.Soft = on
+	if on then aim.Lock = false end
+end)
+aimTab:Slider("Forca do modo suave", 5, 100, 30, function(v) aim.Strength = v end)
+aimTab:Toggle("Soltar ao mexer a camera", aim.ReleaseOnLook, function(on) aim.ReleaseOnLook = on end)
+
+local customRange = 150
+local rangeModes = {
+	{ "Curta (60m)", 60 }, { "Media (150m)", 150 }, { "Longa (400m)", 400 },
+	{ "Personalizada", -1 }, { "Sempre", math.huge },
+}
+local rangeIndex = 5
+local rangeButton
+local function applyRange()
+	local v = rangeModes[rangeIndex][2]
+	aim.RangeMax = (v == -1) and customRange or v
+	rangeButton.Text = "Alcance do aimbot: " .. rangeModes[rangeIndex][1]
+end
+rangeButton = aimTab:Button("Alcance do aimbot: Sempre", function()
+	rangeIndex = rangeIndex % #rangeModes + 1
+	applyRange()
+end)
+aimTab:Slider("Alcance personalizado (m)", 20, 1000, 150, function(v)
+	customRange = v
+	applyRange()
+end)
 aimTab:Toggle("Mira no centro da tela", aim.UseCenter, function(on) aim.UseCenter = on end)
 aimTab:Toggle("Botao de mira na tela", aimButton.Visible, function(on) aimButton.Visible = on end)
 aimTab:Toggle("Mover botao de mira", false, function(on) moveMode = on end)
@@ -3690,7 +3909,21 @@ partButton = aimTab:Button("Alvo: Cabeca", function()
 	end
 end)
 
-aimTab:Toggle("Ignorar time", false, function(on) aim.TeamCheck = on end)
+aimTab:Toggle("Ignorar time", aim.TeamCheck, function(on) aim.TeamCheck = on end)
+local teamBtn
+teamBtn = aimTab:Button("Copiar dados de time (debug)", function()
+	local lines = {}
+	for _, pl in ipairs(Players:GetPlayers()) do
+		local attrs = {}
+		for k, v in pairs(pl:GetAttributes()) do attrs[#attrs + 1] = k .. "=" .. tostring(v) end
+		lines[#lines + 1] = pl.Name .. " | Team=" .. tostring(pl.Team) .. " | Cor=" .. tostring(pl.TeamColor)
+			.. " | Neutral=" .. tostring(pl.Neutral) .. " | mesmoTime=" .. tostring(sameTeam(pl))
+			.. " | attrs: " .. table.concat(attrs, ",")
+	end
+	copyText("== TIMES ==\n" .. table.concat(lines, "\n"))
+	teamBtn.Text = "Copiado!"
+	task.delay(1.5, function() if teamBtn.Parent then teamBtn.Text = "Copiar dados de time (debug)" end end)
+end)
 aimTab:Toggle("Checar parede", false, function(on) aim.WallCheck = on end)
 
 table.insert(window.connections, UserInputService.InputBegan:Connect(function(input)
@@ -3755,6 +3988,632 @@ local function buildConfigTab(window, onSwitch)
 	end)
 end
 
+--// ---------------------------------------------------------------
+--// Marcadores genericos (saidas, corpos, camas, geradores)
+--// ---------------------------------------------------------------
+local function makeMarkerESP(tab, window, cfg)
+	if not hasDrawing then
+		tab:Label(cfg.toggleText .. ": executor sem Drawing API")
+		return nil
+	end
+
+	local st = { Enabled = false }
+	local registry = {}
+	local entries = {}
+	local started = false
+	local acc = 10
+	local wasOn = false
+	local pool = makeLabelPool(cfg.color)
+	local bindName = "L7NS_" .. cfg.id
+
+	local function consider(d: Instance)
+		local label = cfg.match(d)
+		if label then registry[d] = label end
+	end
+
+	local function start()
+		if started then return end
+		started = true
+		if cfg.match then
+			task.spawn(function() scanTree(workspace, consider) end)
+			table.insert(window.connections, workspace.DescendantAdded:Connect(consider))
+			table.insert(window.connections, workspace.DescendantRemoving:Connect(function(d)
+				registry[d] = nil
+			end))
+		end
+		if cfg.onStart then cfg.onStart(window) end
+	end
+
+	local function rebuild(camPos: Vector3)
+		local list = {}
+		for inst, label in pairs(registry) do
+			if inst.Parent then
+				if not registry[inst.Parent] then
+					local pos
+					if inst:IsA("Model") then
+						pos = inst:GetPivot().Position
+					elseif inst:IsA("BasePart") then
+						pos = inst.Position
+					end
+					if pos and (pos - camPos).Magnitude <= cfg.maxDistance then
+						list[#list + 1] = { label = label, pos = pos }
+					end
+				end
+			else
+				registry[inst] = nil
+			end
+		end
+		if cfg.extraEntries then
+			for _, e in ipairs(cfg.extraEntries()) do
+				if (e.pos - camPos).Magnitude <= cfg.maxDistance then
+					list[#list + 1] = e
+				end
+			end
+		end
+		table.sort(list, function(a, b)
+			return (a.pos - camPos).Magnitude < (b.pos - camPos).Magnitude
+		end)
+		entries = list
+	end
+
+	local function draw(dt: number)
+		if not st.Enabled then
+			if wasOn then
+				pool.begin()
+				pool.finish()
+				wasOn = false
+			end
+			return
+		end
+		wasOn = true
+
+		local cam = workspace.CurrentCamera
+		if not cam then return end
+		local camPos = cam.CFrame.Position
+
+		acc += dt
+		if acc >= 1.2 then
+			acc = 0
+			rebuild(camPos)
+		end
+
+		local center = cam.ViewportSize / 2
+		pool.begin()
+		local drawn = 0
+		for _, e in ipairs(entries) do
+			if drawn >= cfg.maxLabels then break end
+			local v, on = cam:WorldToViewportPoint(e.pos)
+			local text = e.label .. " [" .. math.floor((e.pos - camPos).Magnitude) .. "m]"
+			if on then
+				pool.put(text, Vector2.new(v.X + esp.OffsetX, v.Y + esp.OffsetY))
+				drawn += 1
+			elseif cfg.arrows then
+				local rel = cam.CFrame:PointToObjectSpace(e.pos)
+				local dir = Vector2.new(rel.X, rel.Z)
+				if dir.Magnitude < 0.001 then dir = Vector2.new(0, -1) end
+				dir = dir.Unit
+				pool.put((dir.X < 0 and "<< " or ">> ") .. text, center + dir * (math.min(center.X, center.Y) * 0.8))
+				drawn += 1
+			end
+		end
+		pool.finish()
+	end
+
+	pcall(function() RunService:UnbindFromRenderStep(bindName) end)
+	RunService:BindToRenderStep(bindName, Enum.RenderPriority.Last.Value + 1, function(dt)
+		pcall(draw, dt)
+	end)
+
+	table.insert(window.cleanups, function()
+		pcall(function() RunService:UnbindFromRenderStep(bindName) end)
+		pool.clear()
+	end)
+
+	tab:Toggle(cfg.toggleText, false, function(on)
+		st.Enabled = on
+		acc = 10
+		if on then start() end
+	end)
+	return st
+end
+
+--// Gravador de remotes com argumentos (para eu ajustar as funcoes de cada jogo)
+local function fmtArg(v: any, depth: number): string
+	local t = typeof(v)
+	if t == "string" then
+		return '"' .. string.sub(v, 1, 40) .. '"'
+	elseif t == "number" or t == "boolean" then
+		return tostring(v)
+	elseif t == "Vector3" then
+		return string.format("Vector3(%.1f,%.1f,%.1f)", v.X, v.Y, v.Z)
+	elseif t == "CFrame" then
+		local p = v.Position
+		return string.format("CFrame(%.1f,%.1f,%.1f)", p.X, p.Y, p.Z)
+	elseif t == "Instance" then
+		return v.ClassName .. ":" .. v.Name
+	elseif t == "table" then
+		if depth >= 2 then return "{...}" end
+		local parts, n = {}, 0
+		for k, val in pairs(v) do
+			n += 1
+			if n > 6 then
+				parts[#parts + 1] = "..."
+				break
+			end
+			parts[#parts + 1] = tostring(k) .. "=" .. fmtArg(val, depth + 1)
+		end
+		return "{" .. table.concat(parts, ", ") .. "}"
+	end
+	return t
+end
+
+local function getRecorder()
+	local genv = (getgenv and getgenv()) or _G
+	local st = genv.UIRecorder
+	if st and st.version == 1 then return st end
+	if st then st.recording = false end
+	st = { version = 1, recording = false, log = {} }
+	genv.UIRecorder = st
+
+	if hookmetamethod and checkcaller and getnamecallmethod then
+		local wrap = newcclosure or function(f) return f end
+		local old
+		old = hookmetamethod(game, "__namecall", wrap(function(self, ...)
+			if st.recording and not checkcaller() then
+				local method = getnamecallmethod()
+				if method == "FireServer" or method == "InvokeServer" then
+					pcall(function()
+						local name = self.Name
+						local parent = self.Parent
+						local path = parent and (parent.Name .. "/" .. name) or name
+						local entry = st.log[path]
+						if not entry then
+							entry = { count = 0, samples = {} }
+							st.log[path] = entry
+						end
+						entry.count += 1
+						if #entry.samples < 2 then
+							local args = table.pack(...)
+							local parts = {}
+							for i = 1, math.min(args.n, 6) do
+								parts[#parts + 1] = fmtArg(args[i], 0)
+							end
+							entry.samples[#entry.samples + 1] = method .. "(" .. table.concat(parts, ", ") .. ")"
+						end
+					end)
+					if setnamecallmethod then setnamecallmethod(method) end
+				end
+			end
+			return old(self, ...)
+		end))
+	end
+	return st
+end
+
+local function addRemoteRecorder(tab, window)
+	if not (hookmetamethod and checkcaller and getnamecallmethod) then
+		tab:Label("Gravador de remotes: executor sem hookmetamethod")
+		return
+	end
+	local st = getRecorder()
+	tab:Toggle("Gravar remotes (com argumentos)", false, function(on)
+		st.recording = on
+	end, true)
+	local copyBtn
+	copyBtn = tab:Button("Copiar gravacao de remotes", function()
+		local lines = {}
+		for path, e in pairs(st.log) do
+			lines[#lines + 1] = path .. "  x" .. e.count .. "\n    " .. table.concat(e.samples, "\n    ")
+		end
+		table.sort(lines)
+		copyText("== REMOTES GRAVADOS ==\n" .. table.concat(lines, "\n"))
+		copyBtn.Text = "Copiado!"
+		task.delay(1.5, function() if copyBtn.Parent then copyBtn.Text = "Copiar gravacao de remotes" end end)
+	end)
+	tab:Button("Limpar gravacao", function() st.log = {} end)
+	table.insert(window.cleanups, function() st.recording = false end)
+end
+
+--// ---------------------------------------------------------------
+--// Projeto Delta: corpos, saidas (rosa) e som da mascara de gas
+--// ---------------------------------------------------------------
+local EXIT_WORDS = { "extract", "evac", "escape", "saida" }
+
+local function exitMatch(d: Instance): string?
+	if not (d:IsA("BasePart") or d.ClassName == "Model") then return nil end
+	local n = string.lower(d.Name)
+	for _, w in ipairs(EXIT_WORDS) do
+		if string.find(n, w, 1, true) then return "[SAIDA] " .. d.Name end
+	end
+	if string.find(n, "exit", 1, true) and #n <= 16 then return "[SAIDA] " .. d.Name end
+	return nil
+end
+
+local MASK_WORDS = { "gas", "mask", "breath", "respirat" }
+
+local function addMaskMute(tab, window)
+	local on = false
+	local saved = setmetatable({}, { __mode = "k" })
+	local watchers = {}
+
+	local function matches(s: Sound): boolean
+		local n = string.lower(s.Name)
+		local pn = s.Parent and string.lower(s.Parent.Name) or ""
+		for _, w in ipairs(MASK_WORDS) do
+			if string.find(n, w, 1, true) or string.find(pn, w, 1, true) then return true end
+		end
+		return false
+	end
+
+	local function mute(s: Instance)
+		if s.ClassName ~= "Sound" or not matches(s :: Sound) then return end
+		local sound = s :: Sound
+		if saved[sound] == nil then saved[sound] = sound.Volume end
+		sound.Volume = 0
+		if not watchers[sound] then
+			watchers[sound] = sound:GetPropertyChangedSignal("Volume"):Connect(function()
+				if on and sound.Volume ~= 0 then sound.Volume = 0 end
+			end)
+		end
+	end
+
+	local roots = {}
+	local function addRoots()
+		roots = { game:GetService("SoundService"), workspace.CurrentCamera }
+		local gui = localPlayer:FindFirstChildOfClass("PlayerGui")
+		if gui then roots[#roots + 1] = gui end
+		if localPlayer.Character then roots[#roots + 1] = localPlayer.Character end
+	end
+
+	local conns = {}
+	local function enable()
+		on = true
+		addRoots()
+		for _, r in ipairs(roots) do
+			if r then
+				task.spawn(function()
+					mute(r)
+					scanTree(r, mute)
+				end)
+				conns[#conns + 1] = r.DescendantAdded:Connect(function(d)
+					if on then mute(d) end
+				end)
+			end
+		end
+		conns[#conns + 1] = localPlayer.CharacterAdded:Connect(function(char)
+			task.wait(1)
+			if not on then return end
+			scanTree(char, mute)
+			conns[#conns + 1] = char.DescendantAdded:Connect(function(d)
+				if on then mute(d) end
+			end)
+		end)
+	end
+
+	local function disable()
+		on = false
+		for _, c in ipairs(conns) do c:Disconnect() end
+		conns = {}
+		for sound, vol in pairs(saved) do
+			if sound.Parent then pcall(function() sound.Volume = vol end) end
+		end
+		for sound, c in pairs(watchers) do
+			c:Disconnect()
+			watchers[sound] = nil
+		end
+		saved = setmetatable({}, { __mode = "k" })
+	end
+
+	tab:Toggle("Mutar som da mascara de gas", false, function(v)
+		if v then enable() else disable() end
+	end)
+	table.insert(window.cleanups, disable)
+end
+
+local function addDeltaTab(window)
+	local tab = window:Tab("Delta")
+
+	-- corpos no chao: "Corpo de <nome>" + distancia
+	local corpses = {}
+	local corpseConns = {}
+	local function watchHumanoid(h: Instance)
+		if h.ClassName ~= "Humanoid" then return end
+		local hum = h :: Humanoid
+		local model = hum.Parent
+		if not (model and model:IsA("Model")) or model == localPlayer.Character then return end
+		if hum.Health <= 0 then
+			corpses[model] = true
+		elseif not corpseConns[hum] then
+			local c
+			c = hum.Died:Connect(function()
+				corpses[model] = true
+				c:Disconnect()
+				corpseConns[hum] = nil
+			end)
+			corpseConns[hum] = c
+		end
+	end
+
+	makeMarkerESP(tab, window, {
+		id = "corpos",
+		toggleText = "ESP corpos",
+		color = Color3.fromRGB(215, 215, 215),
+		maxDistance = 700,
+		maxLabels = 20,
+		arrows = false,
+		onStart = function()
+			task.spawn(function() scanTree(workspace, watchHumanoid) end)
+			table.insert(window.connections, workspace.DescendantAdded:Connect(function(d)
+				if d.ClassName == "Humanoid" then task.defer(watchHumanoid, d) end
+			end))
+			table.insert(window.cleanups, function()
+				for _, c in pairs(corpseConns) do c:Disconnect() end
+				corpseConns = {}
+			end)
+		end,
+		extraEntries = function()
+			local list = {}
+			for model in pairs(corpses) do
+				if model.Parent then
+					local hum = model:FindFirstChildOfClass("Humanoid")
+					if hum and hum.Health > 0 then
+						corpses[model] = nil
+					else
+						local isPlayer = Players:FindFirstChild(model.Name) ~= nil
+						local who = isPlayer and model.Name or npcLabelName(model, hum)
+						list[#list + 1] = { label = "Corpo de " .. who, pos = model:GetPivot().Position }
+					end
+				else
+					corpses[model] = nil
+				end
+			end
+			return list
+		end,
+	})
+
+	-- zonas de extracao em rosa
+	makeMarkerESP(tab, window, {
+		id = "saidas",
+		toggleText = "ESP saidas (rosa)",
+		color = Color3.fromRGB(255, 105, 180),
+		maxDistance = 8000,
+		maxLabels = 8,
+		arrows = true,
+		match = exitMatch,
+	})
+
+	addMaskMute(tab, window)
+
+	local soundBtn
+	soundBtn = tab:Button("Listar sons tocando (copiar)", function()
+		local lines = {}
+		local roots = { game:GetService("SoundService"), workspace.CurrentCamera, localPlayer:FindFirstChildOfClass("PlayerGui"), localPlayer.Character }
+		for _, r in ipairs(roots) do
+			if r then
+				scanTree(r, function(d)
+					if d.ClassName == "Sound" and (d :: Sound).IsPlaying and #lines < 60 then
+						lines[#lines + 1] = d:GetFullName() .. "  vol=" .. string.format("%.2f", (d :: Sound).Volume)
+					end
+				end)
+			end
+		end
+		copyText("== SONS TOCANDO ==\n" .. table.concat(lines, "\n"))
+		soundBtn.Text = "Copiado!"
+		task.delay(1.5, function() if soundBtn.Parent then soundBtn.Text = "Listar sons tocando (copiar)" end end)
+	end)
+
+	addRemoteRecorder(tab, window)
+end
+
+--// ---------------------------------------------------------------
+--// Bed Wars: camas, geradores e auto ponte
+--// ---------------------------------------------------------------
+local function bedMatch(d: Instance): string?
+	if not (d:IsA("BasePart") or d.ClassName == "Model") then return nil end
+	local n = string.lower(d.Name)
+	if #n <= 14 and string.find(n, "bed", 1, true) and not string.find(n, "rock", 1, true) then
+		return "[CAMA]"
+	end
+	return nil
+end
+
+local function genMatch(d: Instance): string?
+	if not (d:IsA("BasePart") or d.ClassName == "Model") then return nil end
+	local n = string.lower(d.Name)
+	if #n > 28 then return nil end
+	local isGen = string.find(n, "gen", 1, true) or string.find(n, "spawner", 1, true)
+	if string.find(n, "diamond", 1, true) and isGen then return "[GERADOR DIAMANTE]" end
+	if string.find(n, "emerald", 1, true) and isGen then return "[GERADOR ESMERALDA]" end
+	return nil
+end
+
+local BLOCK_WORDS = { "wool", "plank", "clay", "stone", "obsidian", "endstone", "ceramic", "glass", "block", "wood", "brick", "concrete", "sponge" }
+local NOT_BLOCK_WORDS = { "sword", "pickaxe", "axe", "shears", "bow", "arrow", "fireball", "tnt", "potion", "apple", "pearl", "egg", "trap", "armor" }
+
+local function isBlockTool(tool: Tool): boolean
+	local n = string.lower(tool.Name)
+	for _, w in ipairs(NOT_BLOCK_WORDS) do
+		if string.find(n, w, 1, true) then return false end
+	end
+	for _, w in ipairs(BLOCK_WORDS) do
+		if string.find(n, w, 1, true) then return true end
+	end
+	return tool:GetAttribute("Block") == true or tool:GetAttribute("IsBlock") == true
+end
+
+local function addBedwarsTab(window)
+	local tab = window:Tab("BedWars")
+	makeMarkerESP(tab, window, {
+		id = "camas",
+		toggleText = "ESP camas",
+		color = Color3.fromRGB(255, 90, 120),
+		maxDistance = 3000,
+		maxLabels = 10,
+		arrows = true,
+		match = bedMatch,
+	})
+	makeMarkerESP(tab, window, {
+		id = "geradores",
+		toggleText = "ESP geradores (diamante/esmeralda)",
+		color = Color3.fromRGB(80, 220, 255),
+		maxDistance = 3000,
+		maxLabels = 10,
+		arrows = true,
+		match = genMatch,
+	})
+end
+
+local function addBridgeTab(window)
+	local tab = window:Tab("Ponte")
+	local genv = (getgenv and getgenv()) or _G
+	local aimState = genv.UIAimState
+	local br = {
+		Enabled = false,
+		Interval = 0.12,
+		Size = 3,
+		AnyTool = false,
+		Tap = UserInputService.TouchEnabled,
+		Status = "ligue a Auto ponte",
+		LockDir = nil,
+		LastMove = 0,
+		Placed = 0,
+	}
+	local VIM = nil
+	pcall(function() VIM = game:GetService("VirtualInputManager") end)
+
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+
+	local function tapCenter()
+		if not VIM then return end
+		local cam = workspace.CurrentCamera
+		if not cam then return end
+		local c = cam.ViewportSize / 2
+		pcall(function()
+			if UserInputService.TouchEnabled then
+				VIM:SendTouchEvent(2, 0, c.X, c.Y)
+				VIM:SendTouchEvent(2, 2, c.X, c.Y)
+			else
+				VIM:SendMouseButtonEvent(c.X, c.Y, 0, true, game, 0)
+				VIM:SendMouseButtonEvent(c.X, c.Y, 0, false, game, 0)
+			end
+		end)
+	end
+
+	local function step()
+		local char = localPlayer.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		local root = char and char:FindFirstChild("HumanoidRootPart")
+		if not (hum and root) or hum.Health <= 0 then
+			br.Status = "sem personagem"
+			return
+		end
+
+		local tool = char:FindFirstChildOfClass("Tool")
+		if not tool then
+			br.Status = "sem item na mao"
+			return
+		end
+		if not (br.AnyTool or isBlockTool(tool)) then
+			br.Status = "item nao e bloco: " .. tool.Name
+			return
+		end
+
+		local move = hum.MoveDirection
+		if move.Magnitude < 0.1 then
+			br.Status = "parado - ande para fazer a ponte"
+			return
+		end
+
+		-- linha reta: trava no eixo mais proximo e mantem enquanto voce continua andando
+		local now = os.clock()
+		if not br.LockDir or now - br.LastMove > 0.6 then
+			local flat = Vector3.new(move.X, 0, move.Z).Unit
+			if math.abs(flat.X) > math.abs(flat.Z) then
+				br.LockDir = Vector3.new(flat.X > 0 and 1 or -1, 0, 0)
+			else
+				br.LockDir = Vector3.new(0, 0, flat.Z > 0 and 1 or -1)
+			end
+		end
+		br.LastMove = now
+		local dir = br.LockDir
+
+		params.FilterDescendantsInstances = { char }
+		local below = workspace:Raycast(root.Position, Vector3.new(0, -14, 0), params)
+		if not below then
+			br.Status = "sem chao embaixo"
+			return
+		end
+		local floorY = below.Position.Y
+
+		local ahead = root.Position + dir * br.Size
+		local aheadFloor = workspace:Raycast(ahead, Vector3.new(0, -14, 0), params)
+		if aheadFloor and math.abs(aheadFloor.Position.Y - floorY) < br.Size * 0.6 then
+			br.Status = "ja tem chao a frente"
+			return
+		end
+
+		-- mira na face da frente do bloco de apoio, olhando de dentro do espaco vazio
+		local origin = Vector3.new(ahead.X, floorY - br.Size / 2, ahead.Z)
+		local face = workspace:Raycast(origin, -dir * (br.Size * 2), params)
+		if not face then
+			br.Status = "nao achei o bloco de apoio"
+			return
+		end
+
+		aimState.bridge = { origin = origin, dir = -dir, hit = face.Position, part = face.Instance }
+		br.Status = "colocando bloco..."
+		pcall(function() tool:Activate() end)
+		if br.Tap then tapCenter() end
+		br.Placed += 1
+		task.delay(0.09, function()
+			if aimState then aimState.bridge = nil end
+		end)
+	end
+
+	if not aimState or not (hookmetamethod and checkcaller and getnamecallmethod) then
+		tab:Label("Auto ponte precisa de hookmetamethod (executor sem suporte)")
+	else
+		tab:Toggle("Auto ponte", false, function(on)
+			br.Enabled = on
+			br.LockDir = nil
+			if not on then aimState.bridge = nil end
+		end)
+		tab:Slider("Velocidade (ms entre blocos)", 60, 300, 120, function(v) br.Interval = v / 1000 end)
+		tab:Slider("Tamanho do bloco (studs)", 2, 6, 3, function(v) br.Size = v end)
+		tab:Toggle("Aceitar qualquer item como bloco", false, function(on) br.AnyTool = on end)
+		tab:Toggle("Tocar na tela tambem", br.Tap, function(on) br.Tap = on end)
+	end
+
+	local statusLabel = tab:Label("")
+	statusLabel.Size = UDim2.new(1, -8, 0, 40)
+	statusLabel.TextWrapped = true
+	statusLabel.TextYAlignment = Enum.TextYAlignment.Top
+	tab:Label("Segure um bloco e ande em linha reta")
+
+	local acc, statusAcc = 0, 0
+	table.insert(window.connections, RunService.Heartbeat:Connect(function(dt)
+		statusAcc += dt
+		if statusAcc >= 0.4 then
+			statusAcc = 0
+			statusLabel.Text = "Ponte: " .. (br.Enabled and br.Status or "desligada") .. "\nBlocos enviados: " .. br.Placed
+		end
+		if not br.Enabled or not aimState then return end
+		acc += dt
+		if acc < br.Interval then return end
+		acc = 0
+		local ok, err = pcall(step)
+		if not ok then br.Status = "erro: " .. tostring(err) end
+	end))
+
+	table.insert(window.cleanups, function()
+		br.Enabled = false
+		if aimState then aimState.bridge = nil end
+	end)
+
+	addRemoteRecorder(tab, window)
+end
+
 --// Perfis de jogo
 local startLoader
 
@@ -3767,6 +4626,8 @@ local function launch(gameName: string)
 	profile.noNPC = false
 	profile.gunESP = false
 	profile.loot = false
+	profile.aimSoft = false
+	profile.teamDefault = false
 	table.clear(npcKindCache)
 
 	esp.Enabled = false
@@ -3783,6 +4644,10 @@ local function launch(gameName: string)
 	esp.TeamCheck = false
 	esp.MaxDistance = 1000
 	esp.Color = Color3.fromRGB(255, 255, 255)
+	esp.OffsetX = 0
+	esp.OffsetY = 0
+	esp.MaxNPCs = 40
+	esp.Username = false
 	esp.Roles = { innocent = true, killer = true, sheriff = true }
 
 	local window = UI.new(HUB_NAME, gameName)
@@ -3791,9 +4656,11 @@ local function launch(gameName: string)
 		profile.classify = true
 		profile.robotsLabel = "Bandidos (IA)"
 		profile.npcTag = "[BANDIDO]"
+		profile.aimSoft = true
 
 		buildVisualTab(window)
 		buildQuestTab(window)
+		addDeltaTab(window)
 		buildPlayerTab(window, function(tab)
 			addNoFall(tab, window)
 		end)
@@ -3811,10 +4678,25 @@ local function launch(gameName: string)
 		buildPlayerTab(window)
 		buildServerTab(window)
 
+	elseif gameName == "Bed Wars" then
+		profile.noNPC = true
+		profile.aimSoft = true
+		profile.teamDefault = true
+		esp.TeamCheck = true
+		esp.Color = Color3.fromRGB(255, 60, 60)
+
+		buildVisualTab(window)
+		addBedwarsTab(window)
+		buildPlayerTab(window)
+		buildAimbotTab(window)
+		addBridgeTab(window)
+		buildScannerTab(window)
+
 	elseif gameName == "Universal" then
 		profile.robotsLabel = "NPCs"
 		profile.npcTag = "[NPC]"
 		profile.loot = true
+		esp.Color = Color3.fromRGB(255, 60, 60)
 
 		buildVisualTab(window)
 		buildPlayerTab(window, function(tab)
