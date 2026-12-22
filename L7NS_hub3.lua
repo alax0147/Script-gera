@@ -273,6 +273,7 @@ local esp = {
 	ShowHealthText = true, ShowItem = true, Skeleton = false,
 	ShowQuest = false, ShowChest = false, ShowExit = true,
 	MaxDistance = 1000, MaxNPCs = 40,
+	OffsetY = 0,
 	Color = Color3.fromRGB(255, 255, 255),
 	RobotColor = Color3.fromRGB(255, 140, 0),
 	BossColor = Color3.fromRGB(255, 50, 50),
@@ -355,9 +356,7 @@ local function removeObject(key)
 end
 local function toScreen(pos)
 	local v, on = camera:WorldToViewportPoint(pos)
-	if not on then return Vector2.new(v.X, v.Y), on, v.Z end
-	local ins = guiInset()
-	return Vector2.new(v.X - ins.X, v.Y - ins.Y), on, v.Z
+	return Vector2.new(v.X, v.Y), on, v.Z
 end
 local function getBoneList(obj, char, hum)
 	local now = os.clock()
@@ -436,12 +435,15 @@ local function drawEntity(key, obj, camPos)
 		if hum0 and hum0.MaxHealth >= 300 then color = esp.BossColor
 		else color = esp.RobotColor end
 	end
-	local top = toScreen(head.Position + Vector3.new(0, 0.8, 0))
-	local bottom = toScreen(root.Position - Vector3.new(0, 3.2, 0))
-	local height = math.max(math.abs(bottom.Y - top.Y), 10)
+
+	local top, onTop = toScreen(head.Position + Vector3.new(0, head.Size.Y * 0.5, 0))
+	local bottom, onBottom = toScreen(root.Position - Vector3.new(0, root.Size.Y * 0.5, 0))
+	if not onTop or not onBottom then return false end
+	local height = math.max(math.abs(bottom.Y - top.Y), 12)
 	local width = height / 1.8
 	local x = rootPos.X - width / 2
-	local y = top.Y
+	local y = math.min(top.Y, bottom.Y) + esp.OffsetY
+
 	obj.box.Size = Vector2.new(width, height)
 	obj.box.Position = Vector2.new(x, y)
 	obj.box.Color = color
@@ -562,7 +564,7 @@ end
 local function updateExits()
 	if not esp.ShowExit then return end
 	local cam = workspace.CurrentCamera; if not cam then return end
-	local camPos = cam.CFrame.Position; local ins = guiInset()
+	local camPos = cam.CFrame.Position
 	local nc = workspace:FindFirstChild("NoCollision"); local exits = nc and nc:FindFirstChild("ExitLocations")
 	if not exits then return end
 	exitUsed = 0; local count = 0
@@ -571,7 +573,7 @@ local function updateExits()
 		local pos = obj:IsA("BasePart") and obj.Position or (obj:IsA("Model") and obj:GetPivot().Position)
 		if pos then
 			local sp, on = cam:WorldToViewportPoint(pos)
-			if on then exitPut(obj.Name .. " [" .. math.floor((pos - camPos).Magnitude) .. "m]", Vector2.new(sp.X - ins.X, sp.Y - ins.Y)); count += 1 end
+			if on then exitPut(obj.Name .. " [" .. math.floor((pos - camPos).Magnitude) .. "m]", Vector2.new(sp.X, sp.Y)); count += 1 end
 		end
 	end
 	for i = exitUsed + 1, #exitPool do exitPool[i].Visible = false end
@@ -586,7 +588,7 @@ end
 local function updateQuest()
 	if not esp.ShowQuest then return end
 	local cam = workspace.CurrentCamera; if not cam then return end
-	local camPos = cam.CFrame.Position; local ins = guiInset()
+	local camPos = cam.CFrame.Position
 	local qi = workspace:FindFirstChild("QuestItems"); if not qi then return end
 	questUsed = 0; local count = 0
 	for _, obj in ipairs(qi:GetChildren()) do
@@ -595,7 +597,7 @@ local function updateQuest()
 			local pos = obj:IsA("BasePart") and obj.Position or (obj:IsA("Model") and obj:GetPivot().Position)
 			if pos then
 				local sp, on = cam:WorldToViewportPoint(pos)
-				if on then questPut(obj.Name .. " | Quest [" .. math.floor((pos - camPos).Magnitude) .. "m]", Vector2.new(sp.X - ins.X, sp.Y - ins.Y)); count += 1 end
+				if on then questPut(obj.Name .. " | Quest [" .. math.floor((pos - camPos).Magnitude) .. "m]", Vector2.new(sp.X, sp.Y)); count += 1 end
 			end
 		end
 	end
@@ -612,7 +614,7 @@ end
 local function updateChest()
 	if not esp.ShowChest then return end
 	local cam = workspace.CurrentCamera; if not cam then return end
-	local camPos = cam.CFrame.Position; local ins = guiInset()
+	local camPos = cam.CFrame.Position
 	local cont = workspace:FindFirstChild("Containers"); if not cont then return end
 	chestUsed = 0; local count = 0
 	local function scan(inst)
@@ -625,7 +627,7 @@ local function updateChest()
 				local pos = inst:IsA("BasePart") and inst.Position or (inst:IsA("Model") and inst:GetPivot().Position)
 				if pos then
 					local sp, on = cam:WorldToViewportPoint(pos)
-					if on then chestPut(inst.Name .. " [" .. math.floor((pos - camPos).Magnitude) .. "m]", Vector2.new(sp.X - ins.X, sp.Y - ins.Y)); count += 1 end
+					if on then chestPut(inst.Name .. " [" .. math.floor((pos - camPos).Magnitude) .. "m]", Vector2.new(sp.X, sp.Y)); count += 1 end
 				end
 			end
 		end
@@ -934,6 +936,7 @@ local function buildUI()
 	visual:Toggle("ESP Saidas", true, function(on) esp.ShowExit = on end)
 	visual:Slider("Distancia max", 100, 2000, 1000, function(v) esp.MaxDistance = v end)
 	visual:Slider("Max NPCs", 10, 120, 40, function(v) esp.MaxNPCs = v end)
+	visual:Slider("Ajuste Y do ESP", -60, 60, 0, function(v) esp.OffsetY = v end)
 
 	local playerTab = window:Tab("Player")
 	local jumpConn
