@@ -1,4 +1,4 @@
---// L7NS_HUB - Projeto Delta (final)
+--// L7NS_HUB - Projeto Delta (final, otimizado)
 local UserInputService = game:GetService("UserInputService")
 local TweenService = game:GetService("TweenService")
 local Players = game:GetService("Players")
@@ -348,14 +348,31 @@ function UI:Tab(name)
 	return tab
 end
 
---// ===================== ESP =====================
+--// ===================== FPS BOOST (trava em 30) =====================
+local fpsBoost = { on = false, target = 30, lastFrame = 0 }
+local function setFps30()
+	fpsBoost.on = true
+	if setfpscap then pcall(setfpscap, fpsBoost.target) end
+	pcall(function()
+		Lighting.GlobalShadows = false
+		Lighting.Brightness = 1
+		Lighting.EnvironmentDiffuseScale = 0
+		Lighting.EnvironmentSpecularScale = 0
+	end)
+end
+local function resetFps()
+	fpsBoost.on = false
+	if setfpscap then pcall(setfpscap, 60) end
+end
+
+--// ===================== ESP (otimizado) =====================
 local esp = {
 	Enabled = true, ShowPlayers = true, ShowNPCs = true, ShowBoss = true,
 	ShowCorpses = false, CorpseColor = Color3.fromRGB(0, 120, 255),
 	Box = true, Name = true, Distance = true, Health = true,
 	ShowHealthText = true, ShowItem = true, Skeleton = false,
 	ShowQuest = false, ShowChest = false, ShowExit = true,
-	MaxDistance = 1000, MaxNPCs = 40, OffsetX = 0, OffsetY = 0,
+	MaxDistance = 1000, MaxNPCs = 25, OffsetX = 0, OffsetY = 0,
 	Color = Color3.fromRGB(255, 255, 255),
 	RobotColor = Color3.fromRGB(255, 140, 0),
 	BossColor = Color3.fromRGB(255, 50, 50),
@@ -397,7 +414,7 @@ local function scanTree(root, fn)
 		local inst = table.remove(stack)
 		for _, child in ipairs(inst:GetChildren()) do fn(child); stack[#stack + 1] = child end
 		n += 1
-		if n % 300 == 0 then task.wait() end
+		if n % 400 == 0 then task.wait() end
 	end
 end
 local function newDrawing(class, props)
@@ -418,7 +435,7 @@ local function ensureDrawings(obj)
 	obj.name = newDrawing("Text", { Size = 13, Center = true, Outline = true, Visible = false })
 	obj.healthBg = newDrawing("Line", { Thickness = 3, Color = Color3.new(0, 0, 0), Visible = false })
 	obj.health = newDrawing("Line", { Thickness = 1, Visible = false })
-	obj.headCircle = newDrawing("Circle", { Thickness = 2, NumSides = 20, Filled = false, Visible = false })
+	obj.headCircle = newDrawing("Circle", { Thickness = 2, NumSides = 16, Filled = false, Visible = false })
 	obj.healthText = newDrawing("Text", { Size = 12, Center = true, Outline = true, Visible = false })
 	obj.itemText = newDrawing("Text", { Size = 13, Center = true, Outline = true, Visible = false })
 	return obj.box ~= nil
@@ -443,28 +460,12 @@ local function toScreen(pos)
 end
 local function getBoneList(obj, char, hum)
 	local now = os.clock()
-	if obj.boneChar == char and obj.boneList and now - obj.boneTime < 1 then return obj.boneList end
+	if obj.boneChar == char and obj.boneList and now - obj.boneTime < 1.5 then return obj.boneList end
 	local list = {}
 	local set = (hum.RigType == Enum.HumanoidRigType.R15) and R15_BONES or R6_BONES
 	for _, pair in ipairs(set) do
 		local a = char:FindFirstChild(pair[1]); local b = char:FindFirstChild(pair[2])
 		if a and b and a:IsA("BasePart") and b:IsA("BasePart") then list[#list + 1] = { a, b } end
-	end
-	if #list < 2 then
-		for _, d in ipairs(char:GetDescendants()) do
-			if d.ClassName == "Motor6D" then
-				local p0, p1 = d.Part0, d.Part1
-				if p0 and p1 and p0:IsA("BasePart") and p1:IsA("BasePart")
-					and p0.Name ~= "HumanoidRootPart"
-					and not p0:FindFirstAncestorOfClass("Accessory")
-					and not p1:FindFirstAncestorOfClass("Accessory")
-					and not p0:FindFirstAncestorOfClass("Tool")
-					and not p1:FindFirstAncestorOfClass("Tool") then
-					list[#list + 1] = { p0, p1 }
-					if #list >= 24 then break end
-				end
-			end
-		end
 	end
 	obj.boneChar, obj.boneList, obj.boneTime = char, list, now
 	return list
@@ -497,6 +498,7 @@ local function drawEntity(key, obj, camPos)
 		if not esp.ShowNPCs then return false end
 		local hum0 = key:FindFirstChildOfClass("Humanoid")
 		if hum0 and hum0.MaxHealth >= 300 and not esp.ShowBoss then return false end
+		if not allowedNPC[key] then return false end
 		char = key
 	else
 		if not esp.ShowPlayers then return false end
@@ -613,12 +615,16 @@ local function drawEntity(key, obj, camPos)
 	end
 	return true
 end
+local espTick = 0
 local function updateESP()
 	camera = workspace.CurrentCamera
 	if not camera then return end
+	--// roda ESP a ~20fps pra não travar
+	espTick += 1
+	if espTick % 3 ~= 0 then return end
 	local now = os.clock()
 	local camPos = camera.CFrame.Position
-	if now - allowedAt > 0.3 then refreshAllowed(camPos) end
+	if now - allowedAt > 0.5 then refreshAllowed(camPos) end
 	for key, obj in pairs(objects) do
 		if drawEntity(key, obj, camPos) then
 			obj.shown = true; obj.lastShown = now
@@ -630,7 +636,7 @@ local function updateESP()
 	end
 end
 
---// ESP CORPOS (azul) + SAIDAS + MISSAO + BAU + CROSSHAIR
+--// ESP CORPOS + SAIDAS + MISSAO + BAU + CROSSHAIR
 local corpsePool, corpseUsed = {}, 0
 local function corpsePut(text, pos)
 	corpseUsed += 1; local t = corpsePool[corpseUsed]
@@ -639,12 +645,13 @@ local function corpsePut(text, pos)
 end
 local function updateCorpses()
 	if not esp.ShowCorpses or not esp.Enabled then return end
+	if espTick % 3 ~= 0 then return end
 	local cam = workspace.CurrentCamera; if not cam then return end
 	local camPos = cam.CFrame.Position
 	local di = workspace:FindFirstChild("DroppedItems"); if not di then return end
 	corpseUsed = 0; local count = 0
 	for _, obj in ipairs(di:GetChildren()) do
-		if count >= 30 then break end
+		if count >= 25 then break end
 		if obj:FindFirstChildOfClass("Humanoid") or obj.Name:find("Corpse") or obj.Name:find("Body") then
 			local pos = obj:IsA("Model") and obj:GetPivot().Position or (obj:IsA("BasePart") and obj.Position)
 			if pos then
@@ -668,13 +675,14 @@ local function exitPut(text, pos)
 end
 local function updateExits()
 	if not esp.ShowExit or not esp.Enabled then return end
+	if espTick % 3 ~= 0 then return end
 	local cam = workspace.CurrentCamera; if not cam then return end
 	local camPos = cam.CFrame.Position
 	local nc = workspace:FindFirstChild("NoCollision"); local exits = nc and nc:FindFirstChild("ExitLocations")
 	if not exits then return end
 	exitUsed = 0; local count = 0
 	for _, obj in ipairs(exits:GetChildren()) do
-		if count >= 20 then break end
+		if count >= 15 then break end
 		local pos = obj:IsA("BasePart") and obj.Position or (obj:IsA("Model") and obj:GetPivot().Position)
 		if pos then
 			local sp, on = cam:WorldToViewportPoint(pos)
@@ -692,12 +700,13 @@ local function questPut(text, pos)
 end
 local function updateQuest()
 	if not esp.ShowQuest or not esp.Enabled then return end
+	if espTick % 3 ~= 0 then return end
 	local cam = workspace.CurrentCamera; if not cam then return end
 	local camPos = cam.CFrame.Position
 	local qi = workspace:FindFirstChild("QuestItems"); if not qi then return end
 	questUsed = 0; local count = 0
 	for _, obj in ipairs(qi:GetChildren()) do
-		if count >= 20 then break end
+		if count >= 15 then break end
 		if obj:GetAttribute("Hidden") == false then
 			local pos = obj:IsA("BasePart") and obj.Position or (obj:IsA("Model") and obj:GetPivot().Position)
 			if pos then
@@ -718,12 +727,13 @@ local function chestPut(text, pos)
 end
 local function updateChest()
 	if not esp.ShowChest or not esp.Enabled then return end
+	if espTick % 4 ~= 0 then return end
 	local cam = workspace.CurrentCamera; if not cam then return end
 	local camPos = cam.CFrame.Position
 	local cont = workspace:FindFirstChild("Containers"); if not cont then return end
 	chestUsed = 0; local count = 0
 	local function scan(inst)
-		if count >= 40 then return end
+		if count >= 25 then return end
 		if inst:IsA("Folder") then
 			for _, c in ipairs(inst:GetChildren()) do scan(c) end
 		elseif CHEST_TYPES[inst.Name] then
@@ -921,7 +931,7 @@ local function applyMaskSilence()
 	end
 end
 
---// ===================== AIMBOT (simplificado) =====================
+--// ===================== AIMBOT =====================
 local aim = { Enabled = false, Silent = false, ShowFOV = true, FOV = 200, FOVTransparency = 0.5, Smoothing = 30, Part = "Head", WallCheck = false, TargetPlayers = true, TargetRobots = true, Lock = true, Mode2 = "Sempre", BindIsMouse = true, BindValue = Enum.UserInputType.MouseButton2, Active = false }
 local aimState = ((getgenv and getgenv()) or _G).UIAimState
 if not aimState then
@@ -1017,7 +1027,7 @@ local function buildUI()
 	visual:Toggle("ESP Saidas", true, function(on) esp.ShowExit = on end)
 	visual:Toggle("ESP Corpos (azul)", false, function(on) esp.ShowCorpses = on end)
 	visual:Slider("Distancia max", 100, 2000, 1000, function(v) esp.MaxDistance = v end)
-	visual:Slider("Max NPCs", 10, 120, 40, function(v) esp.MaxNPCs = v end)
+	visual:Slider("Max NPCs", 10, 120, 25, function(v) esp.MaxNPCs = v end)
 	visual:Slider("Ajuste X do ESP", -60, 60, 0, function(v) esp.OffsetX = v end)
 	visual:Slider("Ajuste Y do ESP", -60, 60, 0, function(v) esp.OffsetY = v end)
 	visual:ColorPicker("Cor jogador", esp.Color, function(c) esp.Color = c end)
@@ -1126,7 +1136,6 @@ local function buildUI()
 		timeLabel.Text = string.format("%02d:%02d", h, m)
 	end
 	refreshTime()
-	table.insert(window.connections, RunService.Heartbeat:Connect(function() refreshTime() end))
 	serverTab:Toggle("Dia", false, function(on) if on then Lighting.ClockTime = 12; refreshTime() end end)
 	serverTab:Toggle("Noite", false, function(on) if on then Lighting.ClockTime = 0; refreshTime() end end)
 	serverTab:Toggle("Crosshair", false, function(on) esp.Crosshair = on; for _, l in ipairs(crosshairLines) do l.Visible = on end end)
@@ -1143,18 +1152,11 @@ local function buildUI()
 	table.insert(window.connections, Players.PlayerRemoving:Connect(refreshPlayers))
 
 	local optTab = window:Tab("Otimizacao")
-	optTab:Label("Otimização: DESATIVADO até a próxima atualização")
-	optTab:Label("Em desenvolvimento...")
-	local fbOrig = nil
-	optTab:Toggle("Fullbright (leve)", false, function(on)
-		if on then
-			if not fbOrig then fbOrig = { Brightness = Lighting.Brightness, ClockTime = Lighting.ClockTime, GlobalShadows = Lighting.GlobalShadows, Ambient = Lighting.Ambient, OutdoorAmbient = Lighting.OutdoorAmbient } end
-			pcall(function() Lighting.Brightness = 2; Lighting.ClockTime = 14; Lighting.GlobalShadows = false; Lighting.Ambient = Color3.fromRGB(178, 178, 178); Lighting.OutdoorAmbient = Color3.fromRGB(178, 178, 178) end)
-		elseif fbOrig then
-			pcall(function() Lighting.Brightness = fbOrig.Brightness; Lighting.ClockTime = fbOrig.ClockTime; Lighting.GlobalShadows = fbOrig.GlobalShadows; Lighting.Ambient = fbOrig.Ambient; Lighting.OutdoorAmbient = fbOrig.OutdoorAmbient end)
-			fbOrig = nil
-		end
+	optTab:Label("FPS boost - trava em 30 FPS")
+	optTab:Toggle("FPS Boost (30 FPS)", false, function(on)
+		if on then setFps30() else resetFps() end
 	end)
+	optTab:Label("Criador do projeto :Ghost")
 
 	local aimTab = window:Tab("Aimbot")
 	aimTab:Toggle("Aimbot", false, function(on) aim.Enabled = on; if not on then aimState.target = nil; aimState.pos = nil; aimState.bridge = nil end end)
