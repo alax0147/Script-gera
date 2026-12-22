@@ -1,4 +1,4 @@
---// L7NS_HUB - Projeto Delta (single game build)
+--// L7NS_HUB - Projeto Delta (final)
 local UserInputService = game:GetService("UserInputService")
 local TweenService = game:GetService("TweenService")
 local Players = game:GetService("Players")
@@ -40,29 +40,25 @@ local function getParent()
 	return (ok and r) or localPlayer:WaitForChild("PlayerGui")
 end
 
---// ===================== TELA DE CARREGAMENTO (PRETA + BARRA 4s + BEM VINDO) =====================
+--// ===================== TELA DE CARREGAMENTO =====================
 local function showIntro(onDone)
 	local gui = create("ScreenGui", { Name = "L7NS_Intro", ResetOnSpawn = false, DisplayOrder = 500, IgnoreGuiInset = true })
 	gui.Parent = getParent()
-
 	local bg = create("Frame", {
 		Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.fromRGB(0, 0, 0),
 		BackgroundTransparency = 0, BorderSizePixel = 0, Parent = gui,
 	})
-
 	create("TextLabel", {
 		Size = UDim2.fromOffset(160, 20), Position = UDim2.new(1, -170, 0, 10),
 		BackgroundTransparency = 1, Text = "versão beta 0.0.1", TextColor3 = Color3.fromRGB(180, 180, 180),
 		Font = Enum.Font.GothamMedium, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Right, Parent = bg,
 	})
-
 	local title = create("TextLabel", {
 		Size = UDim2.new(1, 0, 0, 70), Position = UDim2.new(0, 0, 0.5, -80),
 		BackgroundTransparency = 1, Text = "L7NS_HUB",
 		TextColor3 = Color3.fromRGB(255, 0, 0), Font = Enum.Font.GothamBlack, TextSize = 62,
 		TextTransparency = 0, Parent = bg,
 	})
-
 	local barBg = create("Frame", {
 		Size = UDim2.fromOffset(300, 8), Position = UDim2.new(0.5, -150, 0.5, 40),
 		BackgroundColor3 = Color3.fromRGB(40, 40, 40), BorderSizePixel = 0, Parent = bg,
@@ -71,19 +67,16 @@ local function showIntro(onDone)
 		Size = UDim2.fromOffset(0, 8), BackgroundColor3 = Color3.fromRGB(0, 220, 90),
 		BorderSizePixel = 0, Parent = barBg,
 	}, { corner(4), gradient(Color3.fromRGB(0, 180, 70), Color3.fromRGB(0, 255, 120), 0) })
-
 	local loading = create("TextLabel", {
 		Size = UDim2.fromOffset(300, 20), Position = UDim2.new(0.5, -150, 0.5, 56),
 		BackgroundTransparency = 1, Text = "carregando... 0%", TextColor3 = Color3.fromRGB(200, 200, 200),
 		Font = Enum.Font.Gotham, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left, Parent = bg,
 	})
-
 	create("TextLabel", {
 		Size = UDim2.fromOffset(300, 20), Position = UDim2.new(0.5, -150, 1, -40),
 		BackgroundTransparency = 1, Text = "Criador do projeto :Ghost", TextColor3 = Color3.fromRGB(160, 160, 160),
 		Font = Enum.Font.Gotham, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Center, Parent = bg,
 	})
-
 	task.spawn(function()
 		local total = 4.0
 		local elapsed = 0
@@ -96,7 +89,6 @@ local function showIntro(onDone)
 		end
 		loading.Text = "carregando... 100%"
 		task.wait(0.35)
-
 		local welcome = create("TextLabel", {
 			Size = UDim2.new(1, 0, 0, 80), Position = UDim2.new(0, 0, 0.5, -40),
 			BackgroundTransparency = 1, Text = "BEM VINDO",
@@ -359,6 +351,7 @@ end
 --// ===================== ESP =====================
 local esp = {
 	Enabled = true, ShowPlayers = true, ShowNPCs = true, ShowBoss = true,
+	ShowCorpses = false, CorpseColor = Color3.fromRGB(0, 120, 255),
 	Box = true, Name = true, Distance = true, Health = true,
 	ShowHealthText = true, ShowItem = true, Skeleton = false,
 	ShowQuest = false, ShowChest = false, ShowExit = true,
@@ -637,7 +630,36 @@ local function updateESP()
 	end
 end
 
---// SAIDAS / MISSAO / BAU / CROSSHAIR
+--// ESP CORPOS (azul) + SAIDAS + MISSAO + BAU + CROSSHAIR
+local corpsePool, corpseUsed = {}, 0
+local function corpsePut(text, pos)
+	corpseUsed += 1; local t = corpsePool[corpseUsed]
+	if not t then t = newDrawing("Text", { Size = 13, Center = true, Outline = true, Visible = false, Color = esp.CorpseColor }); if not t then corpseUsed -= 1; return end; corpsePool[corpseUsed] = t end
+	t.Text = text; t.Position = pos; t.Color = esp.CorpseColor; t.Visible = true
+end
+local function updateCorpses()
+	if not esp.ShowCorpses or not esp.Enabled then return end
+	local cam = workspace.CurrentCamera; if not cam then return end
+	local camPos = cam.CFrame.Position
+	local di = workspace:FindFirstChild("DroppedItems"); if not di then return end
+	corpseUsed = 0; local count = 0
+	for _, obj in ipairs(di:GetChildren()) do
+		if count >= 30 then break end
+		if obj:FindFirstChildOfClass("Humanoid") or obj.Name:find("Corpse") or obj.Name:find("Body") then
+			local pos = obj:IsA("Model") and obj:GetPivot().Position or (obj:IsA("BasePart") and obj.Position)
+			if pos then
+				local sp, on = cam:WorldToViewportPoint(pos)
+				if on then
+					local d = math.floor((pos - camPos).Magnitude)
+					corpsePut(obj.Name .. " | Corpo [" .. d .. "m]", Vector2.new(sp.X + esp.OffsetX, sp.Y + esp.OffsetY))
+					count += 1
+				end
+			end
+		end
+	end
+	for i = corpseUsed + 1, #corpsePool do corpsePool[i].Visible = false end
+end
+
 local exitPool, exitUsed = {}, 0
 local function exitPut(text, pos)
 	exitUsed += 1; local t = exitPool[exitUsed]
@@ -721,9 +743,7 @@ end
 
 local crosshairLines = {}
 if hasDrawing then
-	for i = 1, 4 do
-		crosshairLines[i] = newDrawing("Line", { Thickness = 2, Visible = false, Color = esp.CrosshairColor })
-	end
+	for i = 1, 4 do crosshairLines[i] = newDrawing("Line", { Thickness = 2, Visible = false, Color = esp.CrosshairColor, Transparency = 0 }) end
 end
 local function updateCrosshair()
 	if not esp.Crosshair or not crosshairLines[1] then return end
@@ -756,67 +776,6 @@ local function bossStatus(zoneName, bossName, attr)
 		if v and mx and mx > 0 then return true, v, mx end
 	end
 	return hum.Health > 0, hum.Health, hum.MaxHealth
-end
-
---// ===================== OTIMIZACAO ULTRA =====================
-local optState = { on = false, token = 0, saved = {}, shadowParts = setmetatable({}, { __mode = "k" }), conn = nil, loopConn = nil, qualityOrig = nil, terrainDecoOrig = nil }
-local function optSet(inst, prop, value)
-	local ok, old = pcall(function() return inst[prop] end)
-	if ok and old ~= value then table.insert(optState.saved, { inst, prop, old }); pcall(function() inst[prop] = value end) end
-end
-local function optKill(inst)
-	local c = inst.ClassName
-	if c == "ParticleEmitter" or c == "Trail" or c == "Beam" or c == "Smoke" or c == "Fire" or c == "Sparkles" or c == "Explosion" then optSet(inst, "Enabled", false)
-	elseif inst:IsA("PostEffect") then optSet(inst, "Enabled", false)
-	elseif c == "PointLight" or c == "SpotLight" or c == "SurfaceLight" then optSet(inst, "Enabled", false)
-	elseif c == "Decal" or c == "Texture" then optSet(inst, "Transparency", 1) end
-end
-local function ultraEnable()
-	optState.on = true; optState.token += 1; local myToken = optState.token
-	pcall(function()
-		Lighting.GlobalShadows = false; Lighting.Brightness = 1; Lighting.ClockTime = 14
-		Lighting.Ambient = Color3.fromRGB(178, 178, 178); Lighting.OutdoorAmbient = Color3.fromRGB(178, 178, 178)
-		Lighting.EnvironmentDiffuseScale = 0; Lighting.EnvironmentSpecularScale = 0
-		Lighting.FogStart = 9e8; Lighting.FogEnd = 9e9
-	end)
-	for _, obj in ipairs(Lighting:GetChildren()) do
-		if obj:IsA("Atmosphere") or obj:IsA("Clouds") or obj:IsA("BloomEffect") or obj:IsA("SunRaysEffect") or obj:IsA("DepthOfFieldEffect") or obj:IsA("BlurEffect") or obj:IsA("ColorCorrectionEffect") then optSet(obj, "Enabled", false) end
-	end
-	local terrain = workspace:FindFirstChildOfClass("Terrain")
-	if terrain then pcall(function() optState.terrainDecoOrig = optState.terrainDecoOrig or terrain.Decoration; terrain.Decoration = false; terrain.WaterWaveSize = 0; terrain.WaterReflectance = 0; terrain.WaterTransparency = 0 end) end
-	pcall(function() if settings and settings().Rendering then optState.qualityOrig = optState.qualityOrig or settings().Rendering.QualityLevel; settings().Rendering.QualityLevel = Enum.QualityLevel.Level01 end end)
-	if setfpscap then pcall(setfpscap, 240) end
-	task.spawn(function()
-		while optState.on and myToken == optState.token do
-			scanTree(workspace, function(inst)
-				if not optState.on or myToken ~= optState.token then return end
-				optKill(inst)
-				if inst:IsA("BasePart") then
-					if inst.CastShadow then optState.shadowParts[inst] = true; inst.CastShadow = false end
-					if inst.Material ~= Enum.Material.Plastic and inst.Material ~= Enum.Material.SmoothPlastic then optSet(inst, "Material", Enum.Material.SmoothPlastic) end
-				end
-			end)
-			task.wait(0.8)
-		end
-	end)
-	if optState.loopConn then optState.loopConn:Disconnect() end
-	optState.loopConn = RunService.Heartbeat:Connect(function() if not optState.on then return end; pcall(function() Lighting.GlobalShadows = false; Lighting.Brightness = 1 end) end)
-	if optState.conn then optState.conn:Disconnect() end
-	optState.conn = workspace.DescendantAdded:Connect(function(inst) if optState.on then optKill(inst) end end)
-end
-local function ultraDisable()
-	optState.on = false; optState.token += 1
-	if optState.conn then optState.conn:Disconnect(); optState.conn = nil end
-	if optState.loopConn then optState.loopConn:Disconnect(); optState.loopConn = nil end
-	for i = #optState.saved, 1, -1 do local s = optState.saved[i]; if s[1] and s[1].Parent then pcall(function() s[1][s[2]] = s[3] end) end end
-	optState.saved = {}
-	for part in pairs(optState.shadowParts) do if part.Parent then pcall(function() part.CastShadow = true end) end; optState.shadowParts[part] = nil end
-	pcall(function() if optState.qualityOrig and settings and settings().Rendering then settings().Rendering.QualityLevel = optState.qualityOrig end end)
-	optState.qualityOrig = nil
-	local terrain = workspace:FindFirstChildOfClass("Terrain")
-	if terrain and optState.terrainDecoOrig ~= nil then pcall(function() terrain.Decoration = optState.terrainDecoOrig end) end
-	optState.terrainDecoOrig = nil
-	if setfpscap then pcall(setfpscap, 60) end
 end
 
 --// ===================== DELTA MAPA =====================
@@ -863,8 +822,26 @@ local function killSkyEffects()
 	end
 	deltaSet(Lighting, "FogStart", 9e8); deltaSet(Lighting, "FogEnd", 9e9)
 end
+local function isGlass(inst)
+	if not inst:IsA("BasePart") then return false end
+	local n = string.lower(inst.Name)
+	local words = { "glass", "vidro", "window", "janela", "pane" }
+	for _, w in ipairs(words) do if string.find(n, w, 1, true) then return true end end
+	if inst.Material == Enum.Material.Glass then return true end
+	if inst.Transparency > 0.5 and inst.Transparency < 1 then return true end
+	return false
+end
+local function applyNoGlass()
+	deltaState.token += 1; local myToken = deltaState.token
+	task.spawn(function()
+		scanTree(workspace, function(inst)
+			if myToken ~= deltaState.token then return end
+			if isGlass(inst) then deltaSet(inst, "Transparency", 1); deltaSet(inst, "CanCollide", false) end
+		end)
+	end)
+end
 
---// ===================== NO FALL / HIT SOUND / MASCARA / SEM VIDRO =====================
+--// ===================== NO FALL / HIT SOUND / MASCARA =====================
 local fallState = { enabled = false, conn = nil }
 local function ensureFallHook()
 	local genv = (getgenv and getgenv()) or _G
@@ -944,33 +921,8 @@ local function applyMaskSilence()
 	end
 end
 
---// SEM VIDRO (transparencia + no collide em vidros)
-local glassState = { enabled = false }
-local function isGlass(inst)
-	if not inst:IsA("BasePart") then return false end
-	local n = string.lower(inst.Name)
-	local words = { "glass", "vidro", "window", "janela", "pane" }
-	for _, w in ipairs(words) do if string.find(n, w, 1, true) then return true end end
-	if inst.Material == Enum.Material.Glass then return true end
-	if inst.Transparency > 0.5 and inst.Transparency < 1 then return true end
-	return false
-end
-local function applyNoGlass()
-	deltaState.token += 1
-	local myToken = deltaState.token
-	task.spawn(function()
-		scanTree(workspace, function(inst)
-			if myToken ~= deltaState.token then return end
-			if isGlass(inst) then
-				deltaSet(inst, "Transparency", 1)
-				deltaSet(inst, "CanCollide", false)
-			end
-		end)
-	end)
-end
-
---// ===================== AIMBOT =====================
-local aim = { Enabled = false, Silent = false, ShowFOV = true, FOV = 200, Smoothing = 30, Part = "Head", WallCheck = false, TargetPlayers = true, TargetRobots = true, Lock = true, Mode2 = "Sempre", BindIsMouse = true, BindValue = Enum.UserInputType.MouseButton2, Active = false }
+--// ===================== AIMBOT (simplificado) =====================
+local aim = { Enabled = false, Silent = false, ShowFOV = true, FOV = 200, FOVTransparency = 0.5, Smoothing = 30, Part = "Head", WallCheck = false, TargetPlayers = true, TargetRobots = true, Lock = true, Mode2 = "Sempre", BindIsMouse = true, BindValue = Enum.UserInputType.MouseButton2, Active = false }
 local aimState = ((getgenv and getgenv()) or _G).UIAimState
 if not aimState then
 	aimState = { silent = false, target = nil, pos = nil, bridge = nil }
@@ -1014,7 +966,7 @@ if not aimState then
 		end))
 	end
 end
-local fovCircle = hasDrawing and newDrawing("Circle", { Thickness = 1, NumSides = 64, Filled = false, Visible = false, Color = Color3.fromRGB(255, 255, 255) }) or nil
+local fovCircle = hasDrawing and newDrawing("Circle", { Thickness = 1, NumSides = 64, Filled = false, Visible = false, Color = Color3.fromRGB(255, 255, 255), Transparency = 0.5 }) or nil
 local holding = false
 local function matchesBind(input)
 	if aim.BindIsMouse then return input.UserInputType == aim.BindValue end
@@ -1038,10 +990,7 @@ local function bestTarget(center)
 	local best, bestScore, bestPart, bestChar = nil, math.huge, nil, nil
 	forEachCandidate(function(part, char)
 		if aim.WallCheck and not isVisible(part, char) then return end
-		local root = char:FindFirstChild("HumanoidRootPart")
-		local vel = root and root.AssemblyLinearVelocity or Vector3.zero
-		local targetPos = part.Position + vel * 0.08
-		local sp, onScreen = camera:WorldToViewportPoint(targetPos); if not onScreen then return end
+		local sp, onScreen = camera:WorldToViewportPoint(part.Position); if not onScreen then return end
 		local dx, dy = sp.X - center.X, sp.Y - center.Y; local d = math.sqrt(dx * dx + dy * dy)
 		if d > aim.FOV then return end
 		if d < bestScore then bestScore = d; best = part; bestPart = part; bestChar = char end
@@ -1066,6 +1015,7 @@ local function buildUI()
 	visual:Toggle("Item equipado", true, function(on) esp.ShowItem = on end)
 	visual:Toggle("Esqueleto", false, function(on) esp.Skeleton = on end)
 	visual:Toggle("ESP Saidas", true, function(on) esp.ShowExit = on end)
+	visual:Toggle("ESP Corpos (azul)", false, function(on) esp.ShowCorpses = on end)
 	visual:Slider("Distancia max", 100, 2000, 1000, function(v) esp.MaxDistance = v end)
 	visual:Slider("Max NPCs", 10, 120, 40, function(v) esp.MaxNPCs = v end)
 	visual:Slider("Ajuste X do ESP", -60, 60, 0, function(v) esp.OffsetX = v end)
@@ -1077,6 +1027,7 @@ local function buildUI()
 	visual:ColorPicker("Cor missao", esp.QuestColor, function(c) esp.QuestColor = c end)
 	visual:ColorPicker("Cor item", esp.ItemColor, function(c) esp.ItemColor = c end)
 	visual:ColorPicker("Cor bau", esp.ChestColor, function(c) esp.ChestColor = c end)
+	visual:ColorPicker("Cor corpo", esp.CorpseColor, function(c) esp.CorpseColor = c end)
 
 	local playerTab = window:Tab("Player")
 	local jumpConn
@@ -1092,16 +1043,6 @@ local function buildUI()
 		noclipConn = RunService.Stepped:Connect(function() local char = localPlayer.Character; if not char then return end; for _, part in ipairs(char:GetDescendants()) do if part:IsA("BasePart") and part.CanCollide then original[part] = true; part.CanCollide = false end end end)
 	end)
 	table.insert(window.cleanups, function() if noclipConn then noclipConn:Disconnect() end; for part in pairs(original) do if part.Parent then part.CanCollide = true end; original[part] = nil end end)
-	local fbOrig = nil
-	playerTab:Toggle("Fullbright", false, function(on)
-		if on then
-			if not fbOrig then fbOrig = { Brightness = Lighting.Brightness, ClockTime = Lighting.ClockTime, GlobalShadows = Lighting.GlobalShadows, Ambient = Lighting.Ambient, OutdoorAmbient = Lighting.OutdoorAmbient } end
-			pcall(function() Lighting.Brightness = 2; Lighting.ClockTime = 14; Lighting.GlobalShadows = false; Lighting.Ambient = Color3.fromRGB(178, 178, 178); Lighting.OutdoorAmbient = Color3.fromRGB(178, 178, 178) end)
-		elseif fbOrig then
-			pcall(function() Lighting.Brightness = fbOrig.Brightness; Lighting.ClockTime = fbOrig.ClockTime; Lighting.GlobalShadows = fbOrig.GlobalShadows; Lighting.Ambient = fbOrig.Ambient; Lighting.OutdoorAmbient = fbOrig.OutdoorAmbient end)
-			fbOrig = nil
-		end
-	end)
 
 	local delta = window:Tab("Projeto Delta")
 	delta:Toggle("Tirar neblina", false, function(on) if on then deltaSet(Lighting, "FogStart", 9e8); deltaSet(Lighting, "FogEnd", 9e9) end end)
@@ -1117,12 +1058,9 @@ local function buildUI()
 	end)
 	delta:Toggle("Ceu limpo", false, function(on) if on then killSkyEffects() end end)
 	delta:Toggle("Sem vidros", false, function(on)
-		glassState.enabled = on
 		if on then applyNoGlass()
 		else deltaState.token += 1; for i = #deltaState.saved, 1, -1 do local s = deltaState.saved[i]; if s[1] and s[1].Parent then pcall(function() s[1][s[2]] = s[3] end) end end; deltaState.saved = {} end
 	end)
-	delta:Toggle("Otimização Ultra (FPS maximo)", false, function(on) if on then ultraEnable() else ultraDisable() end end)
-	if setfpscap then delta:Toggle("Desbloquear FPS (240)", false, function(on) pcall(setfpscap, on and 240 or 60) end) end
 	delta:Toggle("Sem dano de queda", false, function(on)
 		fallState.enabled = on; local st = ensureFallHook(); st.enabled = on
 		if on then if not fallState.conn then fallState.conn = RunService.Heartbeat:Connect(function() if not fallState.enabled then return end; local char = localPlayer.Character; local root = char and char:FindFirstChild("HumanoidRootPart"); local hum = char and char:FindFirstChildOfClass("Humanoid"); if root and hum and hum.Health > 0 then local v = root.AssemblyLinearVelocity; if v.Y < -15 then root.AssemblyLinearVelocity = Vector3.new(v.X, 0, v.Z) end end end) end
@@ -1180,6 +1118,17 @@ local function buildUI()
 	table.insert(window.cleanups, function() if antiAimState.conn then antiAimState.conn:Disconnect(); antiAimState.conn = nil end end)
 
 	local serverTab = window:Tab("Server")
+	serverTab:Label("Tempo do jogo:")
+	local timeLabel = serverTab:Label("00:00")
+	local function refreshTime()
+		local h = math.floor(Lighting.ClockTime)
+		local m = math.floor((Lighting.ClockTime - h) * 60)
+		timeLabel.Text = string.format("%02d:%02d", h, m)
+	end
+	refreshTime()
+	table.insert(window.connections, RunService.Heartbeat:Connect(function() refreshTime() end))
+	serverTab:Toggle("Dia", false, function(on) if on then Lighting.ClockTime = 12; refreshTime() end end)
+	serverTab:Toggle("Noite", false, function(on) if on then Lighting.ClockTime = 0; refreshTime() end end)
 	serverTab:Toggle("Crosshair", false, function(on) esp.Crosshair = on; for _, l in ipairs(crosshairLines) do l.Visible = on end end)
 	serverTab:ColorPicker("Cor do Crosshair", esp.CrosshairColor, function(c) esp.CrosshairColor = c; for _, l in ipairs(crosshairLines) do l.Color = c end end)
 	serverTab:Label("Jogadores no servidor:")
@@ -1193,6 +1142,20 @@ local function buildUI()
 	table.insert(window.connections, Players.PlayerAdded:Connect(refreshPlayers))
 	table.insert(window.connections, Players.PlayerRemoving:Connect(refreshPlayers))
 
+	local optTab = window:Tab("Otimizacao")
+	optTab:Label("Otimização: DESATIVADO até a próxima atualização")
+	optTab:Label("Em desenvolvimento...")
+	local fbOrig = nil
+	optTab:Toggle("Fullbright (leve)", false, function(on)
+		if on then
+			if not fbOrig then fbOrig = { Brightness = Lighting.Brightness, ClockTime = Lighting.ClockTime, GlobalShadows = Lighting.GlobalShadows, Ambient = Lighting.Ambient, OutdoorAmbient = Lighting.OutdoorAmbient } end
+			pcall(function() Lighting.Brightness = 2; Lighting.ClockTime = 14; Lighting.GlobalShadows = false; Lighting.Ambient = Color3.fromRGB(178, 178, 178); Lighting.OutdoorAmbient = Color3.fromRGB(178, 178, 178) end)
+		elseif fbOrig then
+			pcall(function() Lighting.Brightness = fbOrig.Brightness; Lighting.ClockTime = fbOrig.ClockTime; Lighting.GlobalShadows = fbOrig.GlobalShadows; Lighting.Ambient = fbOrig.Ambient; Lighting.OutdoorAmbient = fbOrig.OutdoorAmbient end)
+			fbOrig = nil
+		end
+	end)
+
 	local aimTab = window:Tab("Aimbot")
 	aimTab:Toggle("Aimbot", false, function(on) aim.Enabled = on; if not on then aimState.target = nil; aimState.pos = nil; aimState.bridge = nil end end)
 	aimTab:Keybind("Tecla Aimbot", Enum.KeyCode.F, function() aim.Enabled = not aim.Enabled; if not aim.Enabled then aimState.target = nil; aimState.pos = nil; aimState.bridge = nil end end)
@@ -1200,15 +1163,13 @@ local function buildUI()
 	aimTab:Toggle("Lock", true, function(on) aim.Lock = on end)
 	aimTab:Toggle("Mostrar FOV", true, function(on) aim.ShowFOV = on end)
 	aimTab:Slider("FOV", 50, 800, 200, function(v) aim.FOV = v end)
+	aimTab:Slider("Transparencia do FOV", 0, 100, 50, function(v) aim.FOVTransparency = v / 100; if fovCircle then fovCircle.Transparency = aim.FOVTransparency end end)
 	aimTab:Slider("Suavidade", 1, 100, 30, function(v) aim.Smoothing = v end)
-	aimTab:Toggle("WallCheck", false, function(on) aim.WallCheck = on end)
 	aimTab:Toggle("Alvos: jogadores", true, function(on) aim.TargetPlayers = on end)
 	aimTab:Toggle("Alvos: robos", true, function(on) aim.TargetRobots = on end)
 	aimTab:Button("Trocar parte alvo", function() aim.Part = aim.Part == "Head" and "HumanoidRootPart" or "Head" end)
 	local modes = { "Sempre", "Segurar", "Toggle" }; local modeBtn
 	modeBtn = aimTab:Button("Modo: Sempre", function() local idx = 1; for i, m in ipairs(modes) do if m == aim.Mode2 then idx = i end end; idx = idx % #modes + 1; aim.Mode2 = modes[idx]; aim.Active = false; modeBtn.Text = "Modo: " .. aim.Mode2 end)
-	local bindBtn
-	bindBtn = aimTab:Button("Tecla: MouseButton2", function() bindBtn.Text = "Pressione..."; local conn; conn = UserInputService.InputBegan:Connect(function(input, gp) if gp then return end; if input.UserInputType == Enum.UserInputType.Keyboard then if input.KeyCode ~= Enum.KeyCode.Escape then aim.BindIsMouse = false; aim.BindValue = input.KeyCode end elseif input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.MouseButton2 or input.UserInputType == Enum.UserInputType.MouseButton3 then aim.BindIsMouse = true; aim.BindValue = input.UserInputType end; bindBtn.Text = "Tecla: " .. aim.BindValue.Name; conn:Disconnect() end); table.insert(window.connections, conn) end)
 	local aimBtn = create("TextButton", { Name = "AimButton", Size = UDim2.fromOffset(64, 64), Position = UDim2.new(0, 20, 0.5, 110), BackgroundColor3 = theme.surface, BackgroundTransparency = 0.2, Text = "AIM", TextColor3 = theme.text, Font = Enum.Font.GothamBold, TextSize = 12, AutoButtonColor = false, Visible = UserInputService.TouchEnabled, ZIndex = 5, Parent = window.gui }, { corner(32), create("UIStroke", { Color = Color3.fromRGB(255, 90, 200), Thickness = 2 }) })
 	table.insert(window.connections, aimBtn.InputBegan:Connect(function(input) if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then holding = true; aim.Active = true end end))
 	table.insert(window.connections, aimBtn.InputEnded:Connect(function(input) if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then holding = false; aim.Active = false end end))
@@ -1241,7 +1202,7 @@ local function buildUI()
 
 	pcall(function() RunService:UnbindFromRenderStep("L7NSESP") end)
 	RunService:BindToRenderStep("L7NSESP", Enum.RenderPriority.Last.Value + 1, function()
-		pcall(updateESP); pcall(updateExits); pcall(updateQuest); pcall(updateChest); pcall(updateCrosshair)
+		pcall(updateESP); pcall(updateCorpses); pcall(updateExits); pcall(updateQuest); pcall(updateChest); pcall(updateCrosshair)
 	end)
 
 	table.insert(window.connections, UserInputService.InputBegan:Connect(function(input, gp) if gp then return end; if UserInputService:GetFocusedTextBox() then return end; if matchesBind(input) then holding = true end end))
@@ -1251,7 +1212,7 @@ local function buildUI()
 		local vp = camera.ViewportSize; local center = Vector2.new(vp.X / 2, vp.Y / 2)
 		local active = false
 		if aim.Enabled then if aim.Mode2 == "Sempre" then active = true elseif aim.Mode2 == "Segurar" and holding then active = true elseif aim.Mode2 == "Toggle" then active = aim.Active end end
-		if fovCircle then fovCircle.Position = center; fovCircle.Radius = aim.FOV / 2; fovCircle.Visible = aim.Enabled and aim.ShowFOV end
+		if fovCircle then fovCircle.Position = center; fovCircle.Radius = aim.FOV / 2; fovCircle.Visible = aim.Enabled and aim.ShowFOV; fovCircle.Transparency = aim.FOVTransparency end
 		if not active then aimState.target = nil; aimState.pos = nil; aimState.bridge = nil; if fovCircle then fovCircle.Color = Color3.fromRGB(255, 255, 255) end; return end
 		local part, targetPart, char = bestTarget(center)
 		if part then
@@ -1269,7 +1230,6 @@ local function buildUI()
 		for key in pairs(objects) do removeObject(key) end
 		if fallState.conn then fallState.conn:Disconnect() end
 		if maskState.conn then maskState.conn:Disconnect() end
-		if optState.on then ultraDisable() end
 		pcall(applyMaskSilence)
 	end)
 	return window
