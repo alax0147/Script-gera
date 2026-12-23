@@ -416,7 +416,7 @@ local function resetFps()
 	pcall(function() if settings and settings().Rendering then settings().Rendering.QualityLevel = Enum.QualityLevel.Automatic end end)
 end
 
---// ===================== ESP (igual brzzz) =====================
+--// ===================== ESP =====================
 local esp = {
 	Enabled = true, ShowPlayers = true, ShowNPCs = true, ShowBoss = true,
 	ShowCorpses = false, CorpseColor = Color3.fromRGB(0, 120, 255),
@@ -579,11 +579,33 @@ local function drawEntity(key, obj, camPos)
 		if hum0 and hum0.MaxHealth >= 300 then color = esp.BossColor
 		else color = esp.RobotColor end
 	end
-	local half = (camera:WorldToViewportPoint(root.Position - Vector3.new(0, 3, 0)).Y
-		- camera:WorldToViewportPoint(root.Position + Vector3.new(0, 2.6, 0)).Y) / 2
-	local boxSize = Vector2.new(math.floor(half * 1.8), math.floor(half * 1.9))
-	local boxPos = Vector2.new(math.floor(rootPos.X - boxSize.X / 2) + esp.OffsetX,
-		math.floor(rootPos.Y - half * 1.6 / 2) + esp.OffsetY)
+	local cf, size = char:GetBoundingBox()
+	local center = cf.Position
+	local corners = {
+		center + Vector3.new(size.X/2, size.Y/2, size.Z/2),
+		center + Vector3.new(-size.X/2, size.Y/2, size.Z/2),
+		center + Vector3.new(size.X/2, -size.Y/2, size.Z/2),
+		center + Vector3.new(-size.X/2, -size.Y/2, size.Z/2),
+		center + Vector3.new(size.X/2, size.Y/2, -size.Z/2),
+		center + Vector3.new(-size.X/2, size.Y/2, -size.Z/2),
+		center + Vector3.new(size.X/2, -size.Y/2, -size.Z/2),
+		center + Vector3.new(-size.X/2, -size.Y/2, -size.Z/2),
+	}
+	local minX, maxX, minY, maxY = math.huge, -math.huge, math.huge, -math.huge
+	local anyOn = false
+	for _, c in ipairs(corners) do
+		local v, on = camera:WorldToViewportPoint(c)
+		if on then
+			anyOn = true
+			if v.X < minX then minX = v.X end
+			if v.X > maxX then maxX = v.X end
+			if v.Y < minY then minY = v.Y end
+			if v.Y > maxY then maxY = v.Y end
+		end
+	end
+	if not anyOn then return false end
+	local boxPos = Vector2.new(minX + esp.OffsetX, minY + esp.OffsetY)
+	local boxSize = Vector2.new(math.max(maxX - minX, 8), math.max(maxY - minY, 8))
 
 	obj.boxOutline.Size = boxSize; obj.boxOutline.Position = boxPos
 	obj.boxOutline.Color = esp.BoxOutlineColor; obj.boxOutline.Visible = esp.Box and esp.BoxOutline
@@ -1004,7 +1026,7 @@ local function applyMaskSilence()
 	end
 end
 
---// ===================== AIMBOT (arrumado) =====================
+--// ===================== AIMBOT =====================
 local aim = {
 	Enabled = false, Silent = false, ShowFOV = true, FOV = 200, FOVTransparency = 0.5,
 	Smoothing = 1, Part = "Head", WallCheck = false, TeamCheck = false,
@@ -1117,8 +1139,8 @@ local function bestTarget(center)
 		local pos = part.Position
 		if aim.Prediction then
 			local dist = (pos - camera.CFrame.Position).Magnitude
-			local t = dist / 500
-			pos = pos + vel * t + Vector3.new(0, -0.5 * 196.2 * t * t, 0)
+			local t = dist / 800
+			pos = pos + vel * t
 		end
 		local sp, onScreen = camera:WorldToViewportPoint(pos)
 		if not onScreen then return end
@@ -1378,14 +1400,13 @@ local function buildUI()
 			aimState.pos = aimPos
 			aimState.silent = aim.Silent
 			if fovCircle then fovCircle.Color = Color3.fromRGB(255, 80, 80) end
+			local camPos = camera.CFrame.Position
+			local desired = CFrame.lookAt(camPos, aimPos)
 			if not aim.Silent then
-				local camPos = camera.CFrame.Position
-				local desired = CFrame.lookAt(camPos, aimPos)
 				local alpha = 1 / math.max(aim.Smoothing, 1)
 				camera.CFrame = camera.CFrame:Lerp(desired, alpha)
 			end
 			if aim.Lock then
-				local camPos = camera.CFrame.Position
 				local dir = (aimPos - camPos)
 				aimState.bridge = { part = targetPart or part, hit = aimPos, origin = camPos, dir = dir.Unit }
 			else aimState.bridge = nil end
