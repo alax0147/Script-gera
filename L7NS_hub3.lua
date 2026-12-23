@@ -348,39 +348,70 @@ function UI:Tab(name)
 	return tab
 end
 
---// ===================== FPS BOOST (trava em 30) =====================
-local fpsBoost = { on = false, target = 30, saved = {} }
-local function setFps30()
-	fpsBoost.on = true
-	if setfpscap then pcall(setfpscap, fpsBoost.target) end
+--// ===================== FPS BOOST =====================
+local fpsBoost = { on = false, target = 30, saved = {}, conn = nil }
+local function fpsKillProps()
+	local saved = {}
 	local function kill(inst, prop, val)
 		local ok, old = pcall(function() return inst[prop] end)
-		if ok and old ~= val then table.insert(fpsBoost.saved, { inst, prop, old }); pcall(function() inst[prop] = val end) end
+		if ok and old ~= val then table.insert(saved, { inst, prop, old }); pcall(function() inst[prop] = val end) end
 	end
-	kill(Lighting, "GlobalShadows", false); kill(Lighting, "Brightness", 1)
-	kill(Lighting, "EnvironmentDiffuseScale", 0); kill(Lighting, "EnvironmentSpecularScale", 0)
+	kill(Lighting, "GlobalShadows", false)
+	kill(Lighting, "Brightness", 1)
+	kill(Lighting, "EnvironmentDiffuseScale", 0)
+	kill(Lighting, "EnvironmentSpecularScale", 0)
+	kill(Lighting, "FogStart", 9e8)
+	kill(Lighting, "FogEnd", 9e9)
 	for _, o in ipairs(Lighting:GetChildren()) do
-		if o:IsA("BloomEffect") or o:IsA("SunRaysEffect") or o:IsA("DepthOfFieldEffect") or o:IsA("BlurEffect") or o:IsA("ColorCorrectionEffect") then kill(o, "Enabled", false) end
+		if o:IsA("BloomEffect") or o:IsA("SunRaysEffect") or o:IsA("DepthOfFieldEffect")
+			or o:IsA("BlurEffect") or o:IsA("ColorCorrectionEffect") or o:IsA("Atmosphere")
+			or o:IsA("Clouds") then kill(o, "Enabled", false) end
 	end
+	return saved
+end
+local function setFps30()
+	fpsBoost.on = true
+	fpsBoost.saved = fpsKillProps()
+	if setfpscap then pcall(setfpscap, fpsBoost.target) end
+	pcall(function() if settings and settings().Rendering then settings().Rendering.QualityLevel = Enum.QualityLevel.Level01 end end)
 	local terrain = workspace:FindFirstChildOfClass("Terrain")
 	if terrain then pcall(function() terrain.Decoration = false; terrain.WaterWaveSize = 0; terrain.WaterReflectance = 0 end) end
-	pcall(function() if settings and settings().Rendering then settings().Rendering.QualityLevel = Enum.QualityLevel.Level01 end end)
+	scanTree(workspace, function(inst)
+		if not fpsBoost.on then return end
+		if inst:IsA("ParticleEmitter") or inst:IsA("Trail") or inst:IsA("Beam")
+			or inst:IsA("Smoke") or inst:IsA("Fire") or inst:IsA("Sparkles")
+			or inst:IsA("Explosion") then pcall(function() inst.Enabled = false end)
+		elseif inst:IsA("BasePart") and inst.CastShadow then pcall(function() inst.CastShadow = false end)
+		elseif inst:IsA("Light") then pcall(function() inst.Enabled = false end) end
+	end)
+	if fpsBoost.conn then fpsBoost.conn:Disconnect() end
+	fpsBoost.conn = RunService.Heartbeat:Connect(function()
+		if not fpsBoost.on then return end
+		pcall(function() Lighting.GlobalShadows = false; Lighting.Brightness = 1 end)
+	end)
 	task.spawn(function()
 		while fpsBoost.on do
-			task.wait(2)
+			task.wait(2.5)
 			if not fpsBoost.on then break end
 			scanTree(workspace, function(inst)
 				if not fpsBoost.on then return end
-				if inst:IsA("ParticleEmitter") or inst:IsA("Trail") or inst:IsA("Beam") or inst:IsA("Smoke") or inst:IsA("Fire") then pcall(function() inst.Enabled = false end)
-				elseif inst:IsA("BasePart") and inst.CastShadow then pcall(function() inst.CastShadow = false end) end
+				if inst:IsA("ParticleEmitter") or inst:IsA("Trail") or inst:IsA("Beam")
+					or inst:IsA("Smoke") or inst:IsA("Fire") or inst:IsA("Sparkles")
+					or inst:IsA("Explosion") then pcall(function() inst.Enabled = false end)
+				elseif inst:IsA("BasePart") and inst.CastShadow then pcall(function() inst.CastShadow = false end)
+				elseif inst:IsA("Light") then pcall(function() inst.Enabled = false end) end
 			end)
 		end
 	end)
 end
 local function resetFps()
 	fpsBoost.on = false
+	if fpsBoost.conn then fpsBoost.conn:Disconnect(); fpsBoost.conn = nil end
 	if setfpscap then pcall(setfpscap, 60) end
-	for i = #fpsBoost.saved, 1, -1 do local s = fpsBoost.saved[i]; if s[1] and s[1].Parent then pcall(function() s[1][s[2]] = s[3] end) end end
+	for i = #fpsBoost.saved, 1, -1 do
+		local s = fpsBoost.saved[i]
+		if s[1] and s[1].Parent then pcall(function() s[1][s[2]] = s[3] end) end
+	end
 	fpsBoost.saved = {}
 	pcall(function() if settings and settings().Rendering then settings().Rendering.QualityLevel = Enum.QualityLevel.Automatic end end)
 end
@@ -548,7 +579,6 @@ local function drawEntity(key, obj, camPos)
 		if hum0 and hum0.MaxHealth >= 300 then color = esp.BossColor
 		else color = esp.RobotColor end
 	end
-	--// size igual brzzz
 	local half = (camera:WorldToViewportPoint(root.Position - Vector3.new(0, 3, 0)).Y
 		- camera:WorldToViewportPoint(root.Position + Vector3.new(0, 2.6, 0)).Y) / 2
 	local boxSize = Vector2.new(math.floor(half * 1.8), math.floor(half * 1.9))
@@ -576,11 +606,6 @@ local function drawEntity(key, obj, camPos)
 		obj.healthOutline.Visible = false; obj.healthBg.Visible = false; obj.health.Visible = false
 	end
 
-	if esp.Distance then
-		obj.gunText.Text = "" -- reuse
-		obj.name.Position = Vector2.new(boxPos.X + boxSize.X / 2, boxPos.Y - 16)
-	end
-
 	if esp.ShowHealthText then
 		local ratio = math.clamp(hum.Health / math.max(hum.MaxHealth, 1), 0, 1)
 		obj.healthText.Text = string.format("%d/%d", math.floor(hum.Health), math.floor(hum.MaxHealth))
@@ -589,16 +614,13 @@ local function drawEntity(key, obj, camPos)
 		obj.healthText.Visible = true
 	else obj.healthText.Visible = false end
 
-	--// weapon via ReplicatedStorage.Players (igual brzzz)
 	local weapon = "None"
-	if not isNPC then
-		local rs = game:GetService("ReplicatedStorage"):FindFirstChild("Players")
-		local p = rs and rs:FindFirstChild(key.Name)
-		local st = p and p:FindFirstChild("Status")
-		local gp = st and st:FindFirstChild("GameplayVariables")
-		local eq = gp and gp:FindFirstChild("EquippedTool")
-		weapon = eq and eq.Value or "None"
-	end
+	local rs = game:GetService("ReplicatedStorage"):FindFirstChild("Players")
+	local p = rs and rs:FindFirstChild(key.Name)
+	local st = p and p:FindFirstChild("Status")
+	local gp = st and st:FindFirstChild("GameplayVariables")
+	local eq = gp and gp:FindFirstChild("EquippedTool")
+	if eq then weapon = eq.Value or "None" end
 
 	if esp.ShowItem and not isNPC then
 		local held = char:FindFirstChildOfClass("Tool")
@@ -982,38 +1004,56 @@ local function applyMaskSilence()
 	end
 end
 
---// ===================== AIMBOT (teu + prediction) =====================
-local aim = { Enabled = false, Silent = false, ShowFOV = true, FOV = 200, FOVTransparency = 0.5, Smoothing = 30, Part = "Head", WallCheck = false, TargetPlayers = true, TargetRobots = true, Lock = true, Mode2 = "Sempre", BindIsMouse = true, BindValue = Enum.UserInputType.MouseButton2, Active = false, Prediction = false }
-local aimState = ((getgenv and getgenv()) or _G).UIAimState
+--// ===================== AIMBOT (arrumado) =====================
+local aim = {
+	Enabled = false, Silent = false, ShowFOV = true, FOV = 200, FOVTransparency = 0.5,
+	Smoothing = 1, Part = "Head", WallCheck = false, TeamCheck = false,
+	TargetPlayers = true, TargetRobots = true, StickyAim = true, Prediction = true,
+	FOVColor = Color3.fromRGB(129, 210, 255), Active = false, Mode2 = "Segurar",
+	BindIsMouse = true, BindValue = Enum.UserInputType.MouseButton2,
+}
+local aimState = ((getgenv and getgenv()) or _G).L7NSAimState
 if not aimState then
-	aimState = { silent = false, target = nil, pos = nil, bridge = nil }
-	((getgenv and getgenv()) or _G).UIAimState = aimState
+	aimState = { silent = false, target = nil, pos = nil, bridge = nil, predictedPos = nil }
+	((getgenv and getgenv()) or _G).L7NSAimState = aimState
 	if hookmetamethod and checkcaller and getnamecallmethod then
-		local mouse = localPlayer:GetMouse(); local wrap = newcclosure or function(f) return f end
+		local mouse = localPlayer:GetMouse()
+		local wrap = newcclosure or function(f) return f end
 		local oldIndex
 		oldIndex = hookmetamethod(game, "__index", wrap(function(self, key)
-			local target, pos = aimState.target, aimState.pos; local active = aimState.silent; local b = aimState.bridge
+			local target, pos = aimState.target, aimState.pos
+			local active = aimState.silent
+			local b = aimState.bridge
 			if b then target, pos, active = b.part, b.hit, true end
-			if active and target and pos and self == mouse and not checkcaller() then if key == "Hit" then return CFrame.new(pos) elseif key == "Target" then return target end end
+			if active and target and pos and self == mouse and not checkcaller() then
+				if key == "Hit" then return CFrame.new(pos) end
+				if key == "Target" then return target end
+			end
 			return oldIndex(self, key)
 		end))
 		local oldNamecall
 		oldNamecall = hookmetamethod(game, "__namecall", wrap(function(self, ...)
-			local target, pos = aimState.target, aimState.pos; local active = aimState.silent; local b = aimState.bridge
+			local target, pos = aimState.target, aimState.pos
+			local active = aimState.silent
+			local b = aimState.bridge
 			if b then target, pos, active = b.part, b.hit, true end
 			if active and target and pos and not checkcaller() then
 				local method = getnamecallmethod()
 				if method == "Raycast" and self == workspace then
-					local args = table.pack(...); local origin, dir = args[1], args[2]
+					local args = table.pack(...)
+					local origin, dir = args[1], args[2]
 					if typeof(origin) == "Vector3" and typeof(dir) == "Vector3" then
-						if b then args[1] = b.origin; args[2] = b.dir * math.max(dir.Magnitude, 12) else args[2] = (pos - origin).Unit * dir.Magnitude end
+						if b then args[1] = b.origin; args[2] = b.dir * math.max(dir.Magnitude, 12)
+						else args[2] = (pos - origin).Unit * dir.Magnitude end
 						if setnamecallmethod then setnamecallmethod(method) end
 						return oldNamecall(self, table.unpack(args, 1, args.n))
 					end
 				elseif (method == "FindPartOnRay" or method == "FindPartOnRayWithIgnoreList" or method == "FindPartOnRayWithWhitelist") and self == workspace then
-					local args = table.pack(...); local ray = args[1]
+					local args = table.pack(...)
+					local ray = args[1]
 					if typeof(ray) == "Ray" then
-						if b then args[1] = Ray.new(b.origin, b.dir * math.max(ray.Direction.Magnitude, 12)) else args[1] = Ray.new(ray.Origin, (pos - ray.Origin).Unit * ray.Direction.Magnitude) end
+						if b then args[1] = Ray.new(b.origin, b.dir * math.max(ray.Direction.Magnitude, 12))
+						else args[1] = Ray.new(ray.Origin, (pos - ray.Origin).Unit * ray.Direction.Magnitude) end
 						if setnamecallmethod then setnamecallmethod(method) end
 						return oldNamecall(self, table.unpack(args, 1, args.n))
 					end
@@ -1027,43 +1067,68 @@ if not aimState then
 		end))
 	end
 end
-local fovCircle = hasDrawing and newDrawing("Circle", { Thickness = 1, NumSides = 64, Filled = false, Visible = false, Color = Color3.fromRGB(255, 255, 255), Transparency = 0.5 }) or nil
+local fovCircle = hasDrawing and newDrawing("Circle", {
+	Thickness = 1, NumSides = 64, Filled = false, Visible = false,
+	Color = Color3.fromRGB(129, 210, 255), Transparency = 0.5,
+}) or nil
 local holding = false
 local function matchesBind(input)
 	if aim.BindIsMouse then return input.UserInputType == aim.BindValue end
 	return input.UserInputType == Enum.UserInputType.Keyboard and input.KeyCode == aim.BindValue
 end
 local function isVisible(part, char)
-	local ignore = { char }; if localPlayer.Character then table.insert(ignore, localPlayer.Character) end
-	local params = RaycastParams.new(); params.FilterType = Enum.RaycastFilterType.Exclude; params.FilterDescendantsInstances = ignore
+	local ignore = { char }
+	if localPlayer.Character then table.insert(ignore, localPlayer.Character) end
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.FilterDescendantsInstances = ignore
 	local origin = camera.CFrame.Position
 	return workspace:Raycast(origin, part.Position - origin, params) == nil
 end
 local function getAimPart(char)
-	local hum = char:FindFirstChildOfClass("Humanoid"); if not hum or hum.Health <= 0 then return nil end
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	if not hum or hum.Health <= 0 then return nil end
 	return char:FindFirstChild(aim.Part) or char:FindFirstChild("HumanoidRootPart") or char.PrimaryPart
 end
 local function forEachCandidate(fn)
-	if aim.TargetPlayers then for _, p in ipairs(Players:GetPlayers()) do if p ~= localPlayer and p.Character then local part = getAimPart(p.Character); if part then fn(part, p.Character, p) end end end end
-	if aim.TargetRobots then for model in pairs(npcs) do if model.Parent then local part = getAimPart(model); if part then fn(part, model, nil) end end end end
+	if aim.TargetPlayers then
+		for _, p in ipairs(Players:GetPlayers()) do
+			if p ~= localPlayer and p.Character then
+				local part = getAimPart(p.Character)
+				if part then fn(part, p.Character, p) end
+			end
+		end
+	end
+	if aim.TargetRobots then
+		for model in pairs(npcs) do
+			if model.Parent then
+				local part = getAimPart(model)
+				if part then fn(part, model, nil) end
+			end
+		end
+	end
 end
 local function bestTarget(center)
 	local best, bestScore, bestPart, bestChar = nil, math.huge, nil, nil
 	forEachCandidate(function(part, char)
 		if aim.WallCheck and not isVisible(part, char) then return end
+		local root = char:FindFirstChild("HumanoidRootPart")
+		local vel = root and root.AssemblyLinearVelocity or Vector3.zero
 		local pos = part.Position
 		if aim.Prediction then
-			local root = char:FindFirstChild("HumanoidRootPart")
-			local vel = root and root.AssemblyLinearVelocity or Vector3.zero
-			local dist = (part.Position - camera.CFrame.Position).Magnitude
-			pos = pos + vel * (dist / 500)
+			local dist = (pos - camera.CFrame.Position).Magnitude
+			local t = dist / 500
+			pos = pos + vel * t + Vector3.new(0, -0.5 * 196.2 * t * t, 0)
 		end
 		local sp, onScreen = camera:WorldToViewportPoint(pos)
 		if not onScreen then return end
 		local dx, dy = sp.X - center.X, sp.Y - center.Y
 		local d = math.sqrt(dx * dx + dy * dy)
 		if d > aim.FOV then return end
-		if d < bestScore then bestScore = d; best = part; bestPart = part; bestChar = char; aimState.predictedPos = pos end
+		if d < bestScore then
+			bestScore = d; best = part; bestPart = part; bestChar = char
+			aimState.predictedPos = pos
+		end
 	end)
 	return best, bestPart, bestChar
 end
@@ -1248,20 +1313,20 @@ local function buildUI()
 	optTab:Label("Criador do projeto :Ghost")
 
 	local aimTab = window:Tab("Aimbot")
-	aimTab:Toggle("Aimbot", false, function(on) aim.Enabled = on; if not on then aimState.target = nil; aimState.pos = nil; aimState.bridge = nil end end)
-	aimTab:Keybind("Tecla Aimbot", Enum.KeyCode.F, function() aim.Enabled = not aim.Enabled; if not aim.Enabled then aimState.target = nil; aimState.pos = nil; aimState.bridge = nil end end)
+	aimTab:Toggle("Aimbot", false, function(on) aim.Enabled = on; if not on then aimState.target = nil; aimState.pos = nil; aimState.bridge = nil; aimState.predictedPos = nil end end)
+	aimTab:Keybind("Tecla Aimbot", Enum.KeyCode.F, function() aim.Enabled = not aim.Enabled; if not aim.Enabled then aimState.target = nil; aimState.pos = nil; aimState.bridge = nil; aimState.predictedPos = nil end end)
 	aimTab:Toggle("Silent aim", false, function(on) aim.Silent = on end)
 	aimTab:Toggle("Lock", true, function(on) aim.Lock = on end)
-	aimTab:Toggle("Prediction", false, function(on) aim.Prediction = on end)
+	aimTab:Toggle("Prediction", true, function(on) aim.Prediction = on end)
 	aimTab:Toggle("Mostrar FOV", true, function(on) aim.ShowFOV = on end)
 	aimTab:Slider("FOV", 50, 800, 200, function(v) aim.FOV = v end)
 	aimTab:Slider("Transparencia do FOV", 0, 100, 50, function(v) aim.FOVTransparency = v / 100; if fovCircle then fovCircle.Transparency = aim.FOVTransparency end end)
-	aimTab:Slider("Suavidade", 1, 100, 30, function(v) aim.Smoothing = v end)
+	aimTab:Slider("Suavidade", 1, 100, 1, function(v) aim.Smoothing = v end)
 	aimTab:Toggle("Alvos: jogadores", true, function(on) aim.TargetPlayers = on end)
 	aimTab:Toggle("Alvos: robos", true, function(on) aim.TargetRobots = on end)
 	aimTab:Button("Trocar parte alvo", function() aim.Part = aim.Part == "Head" and "HumanoidRootPart" or "Head" end)
 	local modes = { "Sempre", "Segurar", "Toggle" }; local modeBtn
-	modeBtn = aimTab:Button("Modo: Sempre", function() local idx = 1; for i, m in ipairs(modes) do if m == aim.Mode2 then idx = i end end; idx = idx % #modes + 1; aim.Mode2 = modes[idx]; aim.Active = false; modeBtn.Text = "Modo: " .. aim.Mode2 end)
+	modeBtn = aimTab:Button("Modo: Segurar", function() local idx = 1; for i, m in ipairs(modes) do if m == aim.Mode2 then idx = i end end; idx = idx % #modes + 1; aim.Mode2 = modes[idx]; aim.Active = false; modeBtn.Text = "Modo: " .. aim.Mode2 end)
 	local aimBtn = create("TextButton", { Name = "AimButton", Size = UDim2.fromOffset(64, 64), Position = UDim2.new(0, 20, 0.5, 110), BackgroundColor3 = theme.surface, BackgroundTransparency = 0.2, Text = "AIM", TextColor3 = theme.text, Font = Enum.Font.GothamBold, TextSize = 12, AutoButtonColor = false, Visible = UserInputService.TouchEnabled, ZIndex = 5, Parent = window.gui }, { corner(32), create("UIStroke", { Color = Color3.fromRGB(255, 90, 200), Thickness = 2 }) })
 	table.insert(window.connections, aimBtn.InputBegan:Connect(function(input) if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then holding = true; aim.Active = true end end))
 	table.insert(window.connections, aimBtn.InputEnded:Connect(function(input) if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then holding = false; aim.Active = false end end))
@@ -1304,16 +1369,30 @@ local function buildUI()
 		local vp = camera.ViewportSize; local center = Vector2.new(vp.X / 2, vp.Y / 2)
 		local active = false
 		if aim.Enabled then if aim.Mode2 == "Sempre" then active = true elseif aim.Mode2 == "Segurar" and holding then active = true elseif aim.Mode2 == "Toggle" then active = aim.Active end end
-		if fovCircle then fovCircle.Position = center; fovCircle.Radius = aim.FOV / 2; fovCircle.Visible = aim.Enabled and aim.ShowFOV; fovCircle.Transparency = aim.FOVTransparency end
+		if fovCircle then fovCircle.Position = center; fovCircle.Radius = aim.FOV / 2; fovCircle.Visible = aim.Enabled and aim.ShowFOV; fovCircle.Transparency = aim.FOVTransparency; fovCircle.Color = aim.FOVColor end
 		if not active then aimState.target = nil; aimState.pos = nil; aimState.bridge = nil; aimState.predictedPos = nil; if fovCircle then fovCircle.Color = Color3.fromRGB(255, 255, 255) end; return end
 		local part, targetPart, char = bestTarget(center)
 		if part then
 			local aimPos = aimState.predictedPos or part.Position
-			aimState.target = targetPart or part; aimState.pos = aimPos; aimState.silent = aim.Silent
+			aimState.target = targetPart or part
+			aimState.pos = aimPos
+			aimState.silent = aim.Silent
 			if fovCircle then fovCircle.Color = Color3.fromRGB(255, 80, 80) end
-			if not aim.Silent then local camPos = camera.CFrame.Position; local desired = CFrame.lookAt(camPos, aimPos); local alpha = 1 / math.max(aim.Smoothing, 1); camera.CFrame = camera.CFrame:Lerp(desired, alpha) end
-			if aim.Lock then local camPos = camera.CFrame.Position; local dir = (aimPos - camPos); aimState.bridge = { part = targetPart or part, hit = aimPos, origin = camPos, dir = dir.Unit } else aimState.bridge = nil end
-		else aimState.target = nil; aimState.pos = nil; aimState.bridge = nil; aimState.predictedPos = nil; if fovCircle then fovCircle.Color = Color3.fromRGB(255, 255, 255) end end
+			if not aim.Silent then
+				local camPos = camera.CFrame.Position
+				local desired = CFrame.lookAt(camPos, aimPos)
+				local alpha = 1 / math.max(aim.Smoothing, 1)
+				camera.CFrame = camera.CFrame:Lerp(desired, alpha)
+			end
+			if aim.Lock then
+				local camPos = camera.CFrame.Position
+				local dir = (aimPos - camPos)
+				aimState.bridge = { part = targetPart or part, hit = aimPos, origin = camPos, dir = dir.Unit }
+			else aimState.bridge = nil end
+		else
+			aimState.target = nil; aimState.pos = nil; aimState.bridge = nil; aimState.predictedPos = nil
+			if fovCircle then fovCircle.Color = Color3.fromRGB(255, 255, 255) end
+		end
 	end))
 	table.insert(window.cleanups, function()
 		pcall(function() RunService:UnbindFromRenderStep("L7NSESP") end)
