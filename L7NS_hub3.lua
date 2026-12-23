@@ -1,4 +1,4 @@
---// L7NS_HUB - Projeto Delta (final, otimizado)
+--// L7NS_HUB - Projeto Delta (final)
 local UserInputService = game:GetService("UserInputService")
 local TweenService = game:GetService("TweenService")
 local Players = game:GetService("Players")
@@ -349,35 +349,60 @@ function UI:Tab(name)
 end
 
 --// ===================== FPS BOOST (trava em 30) =====================
-local fpsBoost = { on = false, target = 30, lastFrame = 0 }
+local fpsBoost = { on = false, target = 30, saved = {} }
 local function setFps30()
 	fpsBoost.on = true
 	if setfpscap then pcall(setfpscap, fpsBoost.target) end
-	pcall(function()
-		Lighting.GlobalShadows = false
-		Lighting.Brightness = 1
-		Lighting.EnvironmentDiffuseScale = 0
-		Lighting.EnvironmentSpecularScale = 0
+	local function kill(inst, prop, val)
+		local ok, old = pcall(function() return inst[prop] end)
+		if ok and old ~= val then table.insert(fpsBoost.saved, { inst, prop, old }); pcall(function() inst[prop] = val end) end
+	end
+	kill(Lighting, "GlobalShadows", false); kill(Lighting, "Brightness", 1)
+	kill(Lighting, "EnvironmentDiffuseScale", 0); kill(Lighting, "EnvironmentSpecularScale", 0)
+	for _, o in ipairs(Lighting:GetChildren()) do
+		if o:IsA("BloomEffect") or o:IsA("SunRaysEffect") or o:IsA("DepthOfFieldEffect") or o:IsA("BlurEffect") or o:IsA("ColorCorrectionEffect") then kill(o, "Enabled", false) end
+	end
+	local terrain = workspace:FindFirstChildOfClass("Terrain")
+	if terrain then pcall(function() terrain.Decoration = false; terrain.WaterWaveSize = 0; terrain.WaterReflectance = 0 end) end
+	pcall(function() if settings and settings().Rendering then settings().Rendering.QualityLevel = Enum.QualityLevel.Level01 end end)
+	task.spawn(function()
+		while fpsBoost.on do
+			task.wait(2)
+			if not fpsBoost.on then break end
+			scanTree(workspace, function(inst)
+				if not fpsBoost.on then return end
+				if inst:IsA("ParticleEmitter") or inst:IsA("Trail") or inst:IsA("Beam") or inst:IsA("Smoke") or inst:IsA("Fire") then pcall(function() inst.Enabled = false end)
+				elseif inst:IsA("BasePart") and inst.CastShadow then pcall(function() inst.CastShadow = false end) end
+			end)
+		end
 	end)
 end
 local function resetFps()
 	fpsBoost.on = false
 	if setfpscap then pcall(setfpscap, 60) end
+	for i = #fpsBoost.saved, 1, -1 do local s = fpsBoost.saved[i]; if s[1] and s[1].Parent then pcall(function() s[1][s[2]] = s[3] end) end end
+	fpsBoost.saved = {}
+	pcall(function() if settings and settings().Rendering then settings().Rendering.QualityLevel = Enum.QualityLevel.Automatic end end)
 end
 
---// ===================== ESP (otimizado) =====================
+--// ===================== ESP (igual brzzz) =====================
 local esp = {
 	Enabled = true, ShowPlayers = true, ShowNPCs = true, ShowBoss = true,
 	ShowCorpses = false, CorpseColor = Color3.fromRGB(0, 120, 255),
-	Box = true, Name = true, Distance = true, Health = true,
-	ShowHealthText = true, ShowItem = true, Skeleton = false,
+	Box = true, BoxOutline = true,
+	Name = true, Distance = true, Health = true, HealthOutline = true,
+	ShowHealthText = true, ShowItem = true, ActiveGun = true,
+	Skeleton = false, SkeletonThickness = 2,
 	ShowQuest = false, ShowChest = false, ShowExit = true,
 	MaxDistance = 1000, MaxNPCs = 25, OffsetX = 0, OffsetY = 0,
+	BoxOutlineColor = Color3.fromRGB(0, 0, 0),
+	HealthOutlineColor = Color3.fromRGB(0, 0, 0),
 	Color = Color3.fromRGB(255, 255, 255),
 	RobotColor = Color3.fromRGB(255, 140, 0),
 	BossColor = Color3.fromRGB(255, 50, 50),
 	QuestColor = Color3.fromRGB(255, 90, 200),
 	ItemColor = Color3.fromRGB(255, 220, 70),
+	ActiveGunColor = Color3.fromRGB(200, 220, 255),
 	ChestColor = Color3.fromRGB(255, 255, 255),
 	ExitColor = Color3.fromRGB(255, 0, 255),
 	Crosshair = false, CrosshairColor = Color3.fromRGB(255, 255, 255),
@@ -424,20 +449,23 @@ local function newDrawing(class, props)
 	return d
 end
 local objects = {}
-local DRAW_FIELDS = { "box", "name", "healthBg", "health", "headCircle", "healthText", "itemText" }
+local DRAW_FIELDS = { "box", "boxOutline", "name", "healthBg", "health", "healthOutline", "headCircle", "healthText", "itemText", "gunText" }
 local function createObject(key)
 	if objects[key] then return end
 	objects[key] = { isNPC = key:IsA("Model"), bones = {}, lastShown = 0, shown = false }
 end
 local function ensureDrawings(obj)
 	if obj.box then return true end
+	obj.boxOutline = newDrawing("Square", { Thickness = 3, Filled = false, Visible = false, Color = esp.BoxOutlineColor })
 	obj.box = newDrawing("Square", { Thickness = 1, Filled = false, Visible = false })
 	obj.name = newDrawing("Text", { Size = 13, Center = true, Outline = true, Visible = false })
+	obj.healthOutline = newDrawing("Line", { Thickness = 3, Color = esp.HealthOutlineColor, Visible = false })
 	obj.healthBg = newDrawing("Line", { Thickness = 3, Color = Color3.new(0, 0, 0), Visible = false })
 	obj.health = newDrawing("Line", { Thickness = 1, Visible = false })
 	obj.headCircle = newDrawing("Circle", { Thickness = 2, NumSides = 16, Filled = false, Visible = false })
 	obj.healthText = newDrawing("Text", { Size = 12, Center = true, Outline = true, Visible = false })
 	obj.itemText = newDrawing("Text", { Size = 13, Center = true, Outline = true, Visible = false })
+	obj.gunText = newDrawing("Text", { Size = 12, Center = true, Outline = true, Visible = false })
 	return obj.box ~= nil
 end
 local function hideObject(obj)
@@ -520,19 +548,76 @@ local function drawEntity(key, obj, camPos)
 		if hum0 and hum0.MaxHealth >= 300 then color = esp.BossColor
 		else color = esp.RobotColor end
 	end
-	local top, onTop = toScreen(head.Position + Vector3.new(0, head.Size.Y * 0.5, 0))
-	local bottom, onBottom = toScreen(root.Position - Vector3.new(0, root.Size.Y * 0.5, 0))
-	if not onTop or not onBottom then return false end
-	local topY = math.min(top.Y, bottom.Y)
-	local botY = math.max(top.Y, bottom.Y)
-	local height = math.max(botY - topY, 12)
-	local width = height / 1.8
-	local x = rootPos.X - width / 2 + esp.OffsetX
-	local y = topY + esp.OffsetY
-	obj.box.Size = Vector2.new(width, height)
-	obj.box.Position = Vector2.new(x, y)
-	obj.box.Color = color
-	obj.box.Visible = esp.Box
+	--// size igual brzzz
+	local half = (camera:WorldToViewportPoint(root.Position - Vector3.new(0, 3, 0)).Y
+		- camera:WorldToViewportPoint(root.Position + Vector3.new(0, 2.6, 0)).Y) / 2
+	local boxSize = Vector2.new(math.floor(half * 1.8), math.floor(half * 1.9))
+	local boxPos = Vector2.new(math.floor(rootPos.X - boxSize.X / 2) + esp.OffsetX,
+		math.floor(rootPos.Y - half * 1.6 / 2) + esp.OffsetY)
+
+	obj.boxOutline.Size = boxSize; obj.boxOutline.Position = boxPos
+	obj.boxOutline.Color = esp.BoxOutlineColor; obj.boxOutline.Visible = esp.Box and esp.BoxOutline
+	obj.box.Size = boxSize; obj.box.Position = boxPos
+	obj.box.Color = color; obj.box.Visible = esp.Box
+
+	if esp.Health then
+		local ratio = math.clamp(hum.Health / math.max(hum.MaxHealth, 1), 0, 1)
+		obj.healthOutline.From = Vector2.new(boxPos.X - 6, boxPos.Y + boxSize.Y)
+		obj.healthOutline.To = Vector2.new(boxPos.X - 6, boxPos.Y)
+		obj.healthOutline.Visible = esp.HealthOutline
+		obj.healthBg.From = Vector2.new(boxPos.X - 5, boxPos.Y + boxSize.Y)
+		obj.healthBg.To = Vector2.new(boxPos.X - 5, boxPos.Y)
+		obj.healthBg.Visible = true
+		obj.health.From = Vector2.new(boxPos.X - 5, boxPos.Y + boxSize.Y)
+		obj.health.To = Vector2.new(boxPos.X - 5, boxPos.Y + boxSize.Y - ratio * boxSize.Y)
+		obj.health.Color = Color3.fromRGB(255, 0, 0):Lerp(Color3.fromRGB(0, 255, 0), ratio)
+		obj.health.Visible = true
+	else
+		obj.healthOutline.Visible = false; obj.healthBg.Visible = false; obj.health.Visible = false
+	end
+
+	if esp.Distance then
+		obj.gunText.Text = "" -- reuse
+		obj.name.Position = Vector2.new(boxPos.X + boxSize.X / 2, boxPos.Y - 16)
+	end
+
+	if esp.ShowHealthText then
+		local ratio = math.clamp(hum.Health / math.max(hum.MaxHealth, 1), 0, 1)
+		obj.healthText.Text = string.format("%d/%d", math.floor(hum.Health), math.floor(hum.MaxHealth))
+		obj.healthText.Position = Vector2.new(boxPos.X + boxSize.X + 26, boxPos.Y + boxSize.Y / 2)
+		obj.healthText.Color = Color3.fromRGB(255, 0, 0):Lerp(Color3.fromRGB(0, 255, 0), ratio)
+		obj.healthText.Visible = true
+	else obj.healthText.Visible = false end
+
+	--// weapon via ReplicatedStorage.Players (igual brzzz)
+	local weapon = "None"
+	if not isNPC then
+		local rs = game:GetService("ReplicatedStorage"):FindFirstChild("Players")
+		local p = rs and rs:FindFirstChild(key.Name)
+		local st = p and p:FindFirstChild("Status")
+		local gp = st and st:FindFirstChild("GameplayVariables")
+		local eq = gp and gp:FindFirstChild("EquippedTool")
+		weapon = eq and eq.Value or "None"
+	end
+
+	if esp.ShowItem and not isNPC then
+		local held = char:FindFirstChildOfClass("Tool")
+		if not held and weapon ~= "None" and weapon ~= "" then held = { Name = weapon } end
+		if held then
+			obj.itemText.Text = "[ITEM] " .. tostring(held.Name)
+			obj.itemText.Position = Vector2.new(boxPos.X + boxSize.X / 2, boxPos.Y + boxSize.Y + 17)
+			obj.itemText.Color = esp.ItemColor
+			obj.itemText.Visible = true
+		else obj.itemText.Visible = false end
+	else obj.itemText.Visible = false end
+
+	if esp.ActiveGun and weapon ~= "None" and weapon ~= "" then
+		obj.gunText.Text = tostring(weapon)
+		obj.gunText.Position = Vector2.new(boxPos.X + boxSize.X / 2, boxPos.Y + boxSize.Y + 32)
+		obj.gunText.Color = esp.ActiveGunColor
+		obj.gunText.Visible = true
+	else obj.gunText.Visible = false end
+
 	local label = ""
 	if esp.Name then
 		if isNPC then
@@ -543,50 +628,17 @@ local function drawEntity(key, obj, camPos)
 	end
 	if esp.Distance then label = label .. " [" .. math.floor(dist) .. "m]" end
 	obj.name.Text = label
-	obj.name.Position = Vector2.new(rootPos.X + esp.OffsetX, y - 16)
+	obj.name.Position = Vector2.new(boxPos.X + boxSize.X / 2, boxPos.Y - 16)
 	obj.name.Color = color
 	obj.name.Visible = esp.Name and label ~= ""
-	if esp.ShowHealthText then
-		local ratio = math.clamp(hum.Health / math.max(hum.MaxHealth, 1), 0, 1)
-		obj.healthText.Text = string.format("%d/%d", math.floor(hum.Health), math.floor(hum.MaxHealth))
-		obj.healthText.Position = Vector2.new(x + width + 26, y + height / 2)
-		obj.healthText.Color = Color3.fromRGB(255, 0, 0):Lerp(Color3.fromRGB(0, 255, 0), ratio)
-		obj.healthText.Visible = true
-	else obj.healthText.Visible = false end
-	if esp.ShowItem and not isNPC then
-		local held = char:FindFirstChildOfClass("Tool")
-		if not held then
-			local rs = game:GetService("ReplicatedStorage"):FindFirstChild("Players")
-			local p = rs and rs:FindFirstChild(key.Name)
-			local st = p and p:FindFirstChild("Status")
-			local gp = st and st:FindFirstChild("GameplayVariables")
-			local eq = gp and gp:FindFirstChild("EquippedTool")
-			if eq and eq:IsA("ValueBase") and eq.Value ~= "" and eq.Value ~= "None" then held = { Name = eq.Value } end
-		end
-		if held then
-			obj.itemText.Text = "[ITEM] " .. tostring(held.Name)
-			obj.itemText.Position = Vector2.new(rootPos.X + esp.OffsetX, y + height + 16)
-			obj.itemText.Color = esp.ItemColor
-			obj.itemText.Visible = true
-		else obj.itemText.Visible = false end
-	else obj.itemText.Visible = false end
-	if esp.Health then
-		local ratio = math.clamp(hum.Health / math.max(hum.MaxHealth, 1), 0, 1)
-		obj.healthBg.From = Vector2.new(x - 5, y + height + 1)
-		obj.healthBg.To = Vector2.new(x - 5, y - 1)
-		obj.healthBg.Visible = true
-		obj.health.From = Vector2.new(x - 5, y + height)
-		obj.health.To = Vector2.new(x - 5, y + height - height * ratio)
-		obj.health.Color = Color3.fromRGB(255, 0, 0):Lerp(Color3.fromRGB(0, 255, 0), ratio)
-		obj.health.Visible = true
-	else obj.healthBg.Visible = false; obj.health.Visible = false end
+
 	local bones = obj.bones
 	if esp.Skeleton then
 		local list = getBoneList(obj, char, hum)
 		for i = 1, #list do
 			local line = bones[i]
 			if not line then
-				line = newDrawing("Line", { Thickness = 2, Visible = false })
+				line = newDrawing("Line", { Thickness = esp.SkeletonThickness, Visible = false })
 				if not line then break end
 				bones[i] = line
 			end
@@ -619,7 +671,6 @@ local espTick = 0
 local function updateESP()
 	camera = workspace.CurrentCamera
 	if not camera then return end
-	--// roda ESP a ~20fps pra não travar
 	espTick += 1
 	if espTick % 3 ~= 0 then return end
 	local now = os.clock()
@@ -931,8 +982,8 @@ local function applyMaskSilence()
 	end
 end
 
---// ===================== AIMBOT =====================
-local aim = { Enabled = false, Silent = false, ShowFOV = true, FOV = 200, FOVTransparency = 0.5, Smoothing = 30, Part = "Head", WallCheck = false, TargetPlayers = true, TargetRobots = true, Lock = true, Mode2 = "Sempre", BindIsMouse = true, BindValue = Enum.UserInputType.MouseButton2, Active = false }
+--// ===================== AIMBOT (teu + prediction) =====================
+local aim = { Enabled = false, Silent = false, ShowFOV = true, FOV = 200, FOVTransparency = 0.5, Smoothing = 30, Part = "Head", WallCheck = false, TargetPlayers = true, TargetRobots = true, Lock = true, Mode2 = "Sempre", BindIsMouse = true, BindValue = Enum.UserInputType.MouseButton2, Active = false, Prediction = false }
 local aimState = ((getgenv and getgenv()) or _G).UIAimState
 if not aimState then
 	aimState = { silent = false, target = nil, pos = nil, bridge = nil }
@@ -1000,10 +1051,19 @@ local function bestTarget(center)
 	local best, bestScore, bestPart, bestChar = nil, math.huge, nil, nil
 	forEachCandidate(function(part, char)
 		if aim.WallCheck and not isVisible(part, char) then return end
-		local sp, onScreen = camera:WorldToViewportPoint(part.Position); if not onScreen then return end
-		local dx, dy = sp.X - center.X, sp.Y - center.Y; local d = math.sqrt(dx * dx + dy * dy)
+		local pos = part.Position
+		if aim.Prediction then
+			local root = char:FindFirstChild("HumanoidRootPart")
+			local vel = root and root.AssemblyLinearVelocity or Vector3.zero
+			local dist = (part.Position - camera.CFrame.Position).Magnitude
+			pos = pos + vel * (dist / 500)
+		end
+		local sp, onScreen = camera:WorldToViewportPoint(pos)
+		if not onScreen then return end
+		local dx, dy = sp.X - center.X, sp.Y - center.Y
+		local d = math.sqrt(dx * dx + dy * dy)
 		if d > aim.FOV then return end
-		if d < bestScore then bestScore = d; best = part; bestPart = part; bestChar = char end
+		if d < bestScore then bestScore = d; best = part; bestPart = part; bestChar = char; aimState.predictedPos = pos end
 	end)
 	return best, bestPart, bestChar
 end
@@ -1018,11 +1078,14 @@ local function buildUI()
 	visual:Toggle("Robos/NPCs", true, function(on) esp.ShowNPCs = on end)
 	visual:Toggle("Bosses", true, function(on) esp.ShowBoss = on end)
 	visual:Toggle("Caixa", true, function(on) esp.Box = on end)
+	visual:Toggle("Outline da caixa", true, function(on) esp.BoxOutline = on end)
 	visual:Toggle("Nome", true, function(on) esp.Name = on end)
 	visual:Toggle("Distancia", true, function(on) esp.Distance = on end)
 	visual:Toggle("Vida (barra)", true, function(on) esp.Health = on end)
+	visual:Toggle("Vida (outline)", true, function(on) esp.HealthOutline = on end)
 	visual:Toggle("Vida (numero)", true, function(on) esp.ShowHealthText = on end)
 	visual:Toggle("Item equipado", true, function(on) esp.ShowItem = on end)
+	visual:Toggle("Arma ativa", true, function(on) esp.ActiveGun = on end)
 	visual:Toggle("Esqueleto", false, function(on) esp.Skeleton = on end)
 	visual:Toggle("ESP Saidas", true, function(on) esp.ShowExit = on end)
 	visual:Toggle("ESP Corpos (azul)", false, function(on) esp.ShowCorpses = on end)
@@ -1036,6 +1099,7 @@ local function buildUI()
 	visual:ColorPicker("Cor saida", esp.ExitColor, function(c) esp.ExitColor = c end)
 	visual:ColorPicker("Cor missao", esp.QuestColor, function(c) esp.QuestColor = c end)
 	visual:ColorPicker("Cor item", esp.ItemColor, function(c) esp.ItemColor = c end)
+	visual:ColorPicker("Cor arma ativa", esp.ActiveGunColor, function(c) esp.ActiveGunColor = c end)
 	visual:ColorPicker("Cor bau", esp.ChestColor, function(c) esp.ChestColor = c end)
 	visual:ColorPicker("Cor corpo", esp.CorpseColor, function(c) esp.CorpseColor = c end)
 
@@ -1105,8 +1169,23 @@ local function buildUI()
 	local dropOrig = {}
 	weaponTab:Toggle("Sem bullet drop", false, function(on)
 		local ammo = game:GetService("ReplicatedStorage"):FindFirstChild("AmmoTypes"); if not ammo then return end
-		if on then for _, a in ipairs(ammo:GetChildren()) do if not dropOrig[a] then dropOrig[a] = { AccuracyDeviation = a:GetAttribute("AccuracyDeviation"), ProjectileDrop = a:GetAttribute("ProjectileDrop") } end; if a:GetAttribute("AccuracyDeviation") ~= nil then a:SetAttribute("AccuracyDeviation", 0) end; a:SetAttribute("ProjectileDrop", 0) end
-		else for a, v in pairs(dropOrig) do if a.Parent then if v.AccuracyDeviation ~= nil then a:SetAttribute("AccuracyDeviation", v.AccuracyDeviation) end; a:SetAttribute("ProjectileDrop", v.ProjectileDrop) end end; dropOrig = {} end
+		if on then
+			for _, a in ipairs(ammo:GetChildren()) do
+				if not dropOrig[a] then
+					dropOrig[a] = { AccuracyDeviation = a:GetAttribute("AccuracyDeviation"), ProjectileDrop = a:GetAttribute("ProjectileDrop") }
+				end
+				if a:GetAttribute("AccuracyDeviation") ~= nil then a:SetAttribute("AccuracyDeviation", 0) end
+				a:SetAttribute("ProjectileDrop", 0)
+			end
+		else
+			for a, v in pairs(dropOrig) do
+				if a.Parent then
+					if v.AccuracyDeviation ~= nil then a:SetAttribute("AccuracyDeviation", v.AccuracyDeviation) end
+					a:SetAttribute("ProjectileDrop", v.ProjectileDrop)
+				end
+			end
+			dropOrig = {}
+		end
 	end)
 	local equipConn
 	weaponTab:Toggle("Pegar arma rapido", false, function(on)
@@ -1138,6 +1217,16 @@ local function buildUI()
 	refreshTime()
 	serverTab:Toggle("Dia", false, function(on) if on then Lighting.ClockTime = 12; refreshTime() end end)
 	serverTab:Toggle("Noite", false, function(on) if on then Lighting.ClockTime = 0; refreshTime() end end)
+	local fbOrig = nil
+	serverTab:Toggle("Fullbright", false, function(on)
+		if on then
+			if not fbOrig then fbOrig = { Brightness = Lighting.Brightness, ClockTime = Lighting.ClockTime, GlobalShadows = Lighting.GlobalShadows, Ambient = Lighting.Ambient, OutdoorAmbient = Lighting.OutdoorAmbient } end
+			pcall(function() Lighting.Brightness = 2; Lighting.ClockTime = 14; Lighting.GlobalShadows = false; Lighting.Ambient = Color3.fromRGB(178, 178, 178); Lighting.OutdoorAmbient = Color3.fromRGB(178, 178, 178) end)
+		elseif fbOrig then
+			pcall(function() Lighting.Brightness = fbOrig.Brightness; Lighting.ClockTime = fbOrig.ClockTime; Lighting.GlobalShadows = fbOrig.GlobalShadows; Lighting.Ambient = fbOrig.Ambient; Lighting.OutdoorAmbient = fbOrig.OutdoorAmbient end)
+			fbOrig = nil
+		end
+	end)
 	serverTab:Toggle("Crosshair", false, function(on) esp.Crosshair = on; for _, l in ipairs(crosshairLines) do l.Visible = on end end)
 	serverTab:ColorPicker("Cor do Crosshair", esp.CrosshairColor, function(c) esp.CrosshairColor = c; for _, l in ipairs(crosshairLines) do l.Color = c end end)
 	serverTab:Label("Jogadores no servidor:")
@@ -1163,6 +1252,7 @@ local function buildUI()
 	aimTab:Keybind("Tecla Aimbot", Enum.KeyCode.F, function() aim.Enabled = not aim.Enabled; if not aim.Enabled then aimState.target = nil; aimState.pos = nil; aimState.bridge = nil end end)
 	aimTab:Toggle("Silent aim", false, function(on) aim.Silent = on end)
 	aimTab:Toggle("Lock", true, function(on) aim.Lock = on end)
+	aimTab:Toggle("Prediction", false, function(on) aim.Prediction = on end)
 	aimTab:Toggle("Mostrar FOV", true, function(on) aim.ShowFOV = on end)
 	aimTab:Slider("FOV", 50, 800, 200, function(v) aim.FOV = v end)
 	aimTab:Slider("Transparencia do FOV", 0, 100, 50, function(v) aim.FOVTransparency = v / 100; if fovCircle then fovCircle.Transparency = aim.FOVTransparency end end)
@@ -1215,14 +1305,15 @@ local function buildUI()
 		local active = false
 		if aim.Enabled then if aim.Mode2 == "Sempre" then active = true elseif aim.Mode2 == "Segurar" and holding then active = true elseif aim.Mode2 == "Toggle" then active = aim.Active end end
 		if fovCircle then fovCircle.Position = center; fovCircle.Radius = aim.FOV / 2; fovCircle.Visible = aim.Enabled and aim.ShowFOV; fovCircle.Transparency = aim.FOVTransparency end
-		if not active then aimState.target = nil; aimState.pos = nil; aimState.bridge = nil; if fovCircle then fovCircle.Color = Color3.fromRGB(255, 255, 255) end; return end
+		if not active then aimState.target = nil; aimState.pos = nil; aimState.bridge = nil; aimState.predictedPos = nil; if fovCircle then fovCircle.Color = Color3.fromRGB(255, 255, 255) end; return end
 		local part, targetPart, char = bestTarget(center)
 		if part then
-			aimState.target = targetPart or part; aimState.pos = part.Position; aimState.silent = aim.Silent
+			local aimPos = aimState.predictedPos or part.Position
+			aimState.target = targetPart or part; aimState.pos = aimPos; aimState.silent = aim.Silent
 			if fovCircle then fovCircle.Color = Color3.fromRGB(255, 80, 80) end
-			if not aim.Silent then local camPos = camera.CFrame.Position; local desired = CFrame.lookAt(camPos, part.Position); local alpha = 1 / math.max(aim.Smoothing, 1); camera.CFrame = camera.CFrame:Lerp(desired, alpha) end
-			if aim.Lock then local camPos = camera.CFrame.Position; local dir = (part.Position - camPos); aimState.bridge = { part = targetPart or part, hit = part.Position, origin = camPos, dir = dir.Unit } else aimState.bridge = nil end
-		else aimState.target = nil; aimState.pos = nil; aimState.bridge = nil; if fovCircle then fovCircle.Color = Color3.fromRGB(255, 255, 255) end end
+			if not aim.Silent then local camPos = camera.CFrame.Position; local desired = CFrame.lookAt(camPos, aimPos); local alpha = 1 / math.max(aim.Smoothing, 1); camera.CFrame = camera.CFrame:Lerp(desired, alpha) end
+			if aim.Lock then local camPos = camera.CFrame.Position; local dir = (aimPos - camPos); aimState.bridge = { part = targetPart or part, hit = aimPos, origin = camPos, dir = dir.Unit } else aimState.bridge = nil end
+		else aimState.target = nil; aimState.pos = nil; aimState.bridge = nil; aimState.predictedPos = nil; if fovCircle then fovCircle.Color = Color3.fromRGB(255, 255, 255) end end
 	end))
 	table.insert(window.cleanups, function()
 		pcall(function() RunService:UnbindFromRenderStep("L7NSESP") end)
