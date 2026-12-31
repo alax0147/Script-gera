@@ -1,4 +1,4 @@
---// L7NS_HUB - Universal Build (beta 0.0.2)
+--// L7NS_HUB - Universal Build (beta 0.0.3)
 local UserInputService = game:GetService("UserInputService")
 local TweenService = game:GetService("TweenService")
 local Players = game:GetService("Players")
@@ -52,7 +52,7 @@ local function showIntro(onDone)
 	})
 	create("TextLabel", {
 		Size = UDim2.fromOffset(160, 20), Position = UDim2.new(1, -170, 0, 10),
-		BackgroundTransparency = 1, Text = "versão beta 0.0.2", TextColor3 = Color3.fromRGB(180, 180, 180),
+		BackgroundTransparency = 1, Text = "versão beta 0.0.3", TextColor3 = Color3.fromRGB(180, 180, 180),
 		Font = Enum.Font.GothamMedium, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Right, Parent = bg,
 	})
 	local title = create("TextLabel", {
@@ -495,7 +495,7 @@ local esp = {
 	Name = true, Distance = true, Health = true, HealthOutline = true,
 	ShowHealthText = true, ShowItem = true, ActiveGun = true,
 	Skeleton = false, SkeletonThickness = 2,
-	MaxDistance = 1000, MaxNPCs = 15, MaxItems = 30, OffsetX = 0, OffsetY = 0,
+	MaxDistance = 1000, MaxNPCs = 8, MaxItems = 30, OffsetX = 0, OffsetY = 0,
 	TeamCheck = false, Crosshair = false, CrosshairColor = Color3.fromRGB(255, 255, 255),
 	BoxOutlineColor = Color3.fromRGB(0, 0, 0),
 	HealthOutlineColor = Color3.fromRGB(0, 0, 0),
@@ -520,6 +520,7 @@ local R6_BONES = {
 local npcs = {}
 local objects = {}
 local allowedNPC, allowedAt = {}, 0
+local bboxCache = setmetatable({}, { __mode = "k" })
 local function isNPCModel(model)
 	return model:IsA("Model") and model ~= localPlayer.Character and Players:GetPlayerFromCharacter(model) == nil
 end
@@ -576,6 +577,20 @@ local function getBoneList(obj, char, hum)
 	obj.boneChar, obj.boneList, obj.boneTime = char, list, now
 	return list
 end
+local function getBBox(char, key)
+	local c = bboxCache[key]
+	local now = os.clock()
+	if c and now - c.t < 0.5 then return c.cf, c.size end
+	local ok, cf, size = pcall(function()
+		local a, b = char:GetBoundingBox()
+		return a, b
+	end)
+	if ok and cf and size then
+		bboxCache[key] = { cf = cf, size = size, t = now }
+		return cf, size
+	end
+	return nil, nil
+end
 local function refreshAllowed(camPos)
 	allowedAt = os.clock(); local list = {}
 	for key, obj in pairs(objects) do
@@ -591,9 +606,29 @@ local function refreshAllowed(camPos)
 	allowedNPC = {}
 	for i = 1, math.min(#list, esp.MaxNPCs) do allowedNPC[list[i][1]] = true end
 end
+local TEAM_KEYS = { "Team", "team", "TeamName", "TeamId", "Squad", "squad", "SquadId", "Party", "Faction" }
+local function teamKey(p)
+	if p.Team ~= nil then return p.Team end
+	if not p.Neutral then return p.TeamColor end
+	for _, k in ipairs(TEAM_KEYS) do
+		local v = p:GetAttribute(k)
+		if v ~= nil then return k .. ":" .. tostring(v) end
+		local child = p:FindFirstChild(k)
+		if child and child:IsA("ValueBase") then return k .. ":" .. tostring(child.Value) end
+	end
+	local char = p.Character
+	if char then
+		for _, k in ipairs(TEAM_KEYS) do
+			local v = char:GetAttribute(k)
+			if v ~= nil then return k .. ":" .. tostring(v) end
+		end
+	end
+	return nil
+end
 local function sameTeam(p)
-	if localPlayer.Team == nil then return false end
-	return p.Team ~= nil and p.Team == localPlayer.Team
+	local a = teamKey(localPlayer)
+	if a == nil then return false end
+	return a == teamKey(p)
 end
 local function drawEntity(key, obj, camPos)
 	if not esp.Enabled then return false end
@@ -629,7 +664,8 @@ local function drawEntity(key, obj, camPos)
 		if hum0 and hum0.MaxHealth >= 300 then color = esp.BossColor
 		else color = esp.RobotColor end
 	end
-	local cf, size = char:GetBoundingBox()
+	local cf, size = getBBox(char, key)
+	if not cf or not size then return false end
 	local center = cf.Position
 	local corners = {
 		center + Vector3.new(size.X/2, size.Y/2, size.Z/2),
@@ -739,9 +775,9 @@ local function drawEntity(key, obj, camPos)
 		for i = #list + 1, #bones do bones[i].Visible = false end
 		local hp, _, hz = toScreen(head.Position)
 		if hz > 0 then
-			local up = toScreen(head.Position + camera.CFrame.UpVector * (head.Size.Y * 1.5))
+			local up = toScreen(head.Position + camera.CFrame.UpVector * (head.Size.Y * 0.9))
 			obj.headCircle.Position = hp
-			obj.headCircle.Radius = math.max((hp - up).Magnitude, 8)
+			obj.headCircle.Radius = math.max((hp - up).Magnitude, 5)
 			obj.headCircle.Thickness = 2
 			obj.headCircle.Color = color
 			obj.headCircle.Visible = true
@@ -760,7 +796,7 @@ local function updateESP()
 	if espTick % 6 ~= 0 then return end
 	local now = os.clock()
 	local camPos = camera.CFrame.Position
-	if now - allowedAt > 0.5 then refreshAllowed(camPos) end
+	if now - allowedAt > 1.0 then refreshAllowed(camPos) end
 	for key, obj in pairs(objects) do
 		if drawEntity(key, obj, camPos) then
 			obj.shown = true; obj.lastShown = now
@@ -993,7 +1029,7 @@ local function buildUI(gameName)
 	visual:Toggle("Itens no chao", false, function(on) esp.ShowItems = on end)
 	visual:Toggle("Ignorar time", false, function(on) esp.TeamCheck = on end)
 	visual:Slider("Distancia max", 100, 2000, 1000, function(v) esp.MaxDistance = v end)
-	visual:Slider("Max NPCs", 10, 120, 15, function(v) esp.MaxNPCs = v end)
+	visual:Slider("Max NPCs", 10, 120, 8, function(v) esp.MaxNPCs = v end)
 	visual:Slider("Max itens", 10, 100, 30, function(v) esp.MaxItems = v end)
 	visual:Slider("Ajuste X do ESP", -60, 60, 0, function(v) esp.OffsetX = v end)
 	visual:Slider("Ajuste Y do ESP", -60, 60, 0, function(v) esp.OffsetY = v end)
